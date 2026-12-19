@@ -19,6 +19,7 @@ from .compare import (
     inspect_trace,
     trace_meta,
 )
+from .export import ExportError, export_bundle
 from .schedules import search_boundary_pair
 from .runner import (
     MAX_TIMEOUT_SECONDS,
@@ -207,6 +208,38 @@ def _build_parser() -> argparse.ArgumentParser:
         "--save", help="optional path to save the full JSON result"
     )
     isolate_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit exactly one JSON result on stdout",
+    )
+
+    export_parser = subparsers.add_parser(
+        "export",
+        help="generate a standalone pytest regression and Markdown report",
+        description=(
+            "Export a small directory containing test_repro.py, fixture.json and "
+            "report.md (plus the pinned environment lock when supplied). The "
+            "generated test runs with pytest inside either supported vLLM parser "
+            "environment without the debugger, a server, credentials or weights."
+        ),
+    )
+    export_parser.add_argument("trace", help="path to a v1 trace JSON file")
+    export_parser.add_argument(
+        "--out", required=True, help="directory to write the exported bundle into"
+    )
+    export_parser.add_argument(
+        "--isolate",
+        help="optional saved JSON result from `toolcall-replay isolate` to include in the report",
+    )
+    export_parser.add_argument(
+        "--compare",
+        help="optional saved JSON result from `toolcall-replay compare` to include in the report",
+    )
+    export_parser.add_argument(
+        "--lock",
+        help="optional pinned requirements.lock to copy into the exported directory",
+    )
+    export_parser.add_argument(
         "--json",
         action="store_true",
         help="emit exactly one JSON result on stdout",
@@ -1141,6 +1174,112 @@ def _run_isolate(args: argparse.Namespace) -> int:
     return int(result["exit_code"])
 
 
+def _load_export_input(path: str, option: str, expected_command: str) -> dict[str, Any]:
+    input_path = Path(path)
+    try:
+        data = json.loads(input_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ExportError(
+            "EXPORT_INPUT_INVALID",
+            f"could not read {option} JSON {_display_path(input_path)}: {exc}",
+        ) from None
+    if not isinstance(data, dict):
+        raise ExportError(
+            "EXPORT_INPUT_INVALID",
+            f"{option} JSON must be an object",
+        )
+    command = data.get("command")
+    if command != expected_command:
+        raise ExportError(
+            "EXPORT_INPUT_INVALID",
+            f"{option} JSON is not a `{expected_command}` result "
+            f"(command={command!r})",
+        )
+    return data
+
+
+def _display_path(value: Any) -> str:
+    if value is None:
+        return "<none>"
+    text = str(value)
+    path = Path(text)
+    return path.name if path.is_absolute() else text
+
+
+def format_export_human(result: Mapping[str, Any]) -> str:
+    expected = (result.get("expected") or {}).get("calls") or []
+    lines = [
+        f"Exported regression bundle to {result.get('out_dir')}",
+        f"Files: {', '.join(result.get('files') or [])}",
+        f"Trace: {_display_path((result.get('trace') or {}).get('path'))}",
+    ]
+    for call in expected:
+        lines.append(
+            f"Expected: call {call.get('index')} {call.get('name')!r} "
+            f"{json.dumps(call.get('arguments'), ensure_ascii=False)} "
+            f"(required keys {call.get('required_keys')}, types {call.get('argument_types')})"
+        )
+    lines.append(
+        "Run with pytest inside a pinned parser environment: "
+        "`pytest -q test_repro.py` from the exported directory."
+    )
+    return "\n".join(lines)
+
+
+def _run_export(args: argparse.Namespace) -> int:
+    path = str(args.trace)
+    try:
+        trace = load_trace(path)
+    except TraceError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            _write_json(error_result(exc.to_dict(), path=_display_path(path), command="export"))
+        return 2
+
+    try:
+        isolate = (
+            _load_export_input(args.isolate, "--isolate", "isolate")
+            if args.isolate
+            else None
+        )
+        compare = (
+            _load_export_input(args.compare, "--compare", "compare")
+            if args.compare
+            else None
+        )
+        result = export_bundle(
+            trace,
+            args.out,
+            trace_path=path,
+            isolate=isolate,
+            compare=compare,
+            lock_path=args.lock,
+            out_display=_display_path(args.out),
+        )
+    except ExportError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            _write_json(
+                error_result(
+                    exc.to_dict(),
+                    path=_display_path(path),
+                    command="export",
+                    status="error",
+                    exit_code=2,
+                    trace=trace_meta(
+                        trace, _display_path(path), complete=trace.is_complete
+                    ),
+                )
+            )
+        return 2
+
+    if args.json:
+        _write_json(result)
+    else:
+        _write_stdout(format_export_human(result) + "\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1152,6 +1291,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_compare(args)
     if args.command == "isolate":
         return _run_isolate(args)
+    if args.command == "export":
+        return _run_export(args)
     parser.print_usage(sys.stderr)
     return 2
 
