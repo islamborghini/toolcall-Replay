@@ -89,6 +89,8 @@ class Chunk(_StrictModel):
 class DeltaEvent(_StrictModel):
     step: StrictStep
     index: StrictIndex
+    id: str | None = None
+    type: str | None = None
     name: str | None = None
     arguments: str | None = None
 
@@ -96,7 +98,13 @@ class DeltaEvent(_StrictModel):
 class ExpectedCall(_StrictModel):
     index: StrictIndex
     name: str
-    arguments: Any
+    arguments: Any = None
+
+    def as_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"index": self.index, "name": self.name}
+        if "arguments" in self.model_fields_set:
+            data["arguments"] = self.arguments
+        return data
 
 
 class Trace(_StrictModel):

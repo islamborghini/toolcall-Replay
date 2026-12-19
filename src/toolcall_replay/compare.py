@@ -322,9 +322,7 @@ def _call_shell(call: AssembledCall, expected: Any | None) -> dict[str, Any]:
             {"step": fragment.step, "text": fragment.text}
             for fragment in call.argument_fragments
         ],
-        "expected": (
-            expected.model_dump(mode="json") if expected is not None else None
-        ),
+        "expected": expected.as_dict() if expected is not None else None,
     }
 
 
@@ -499,7 +497,7 @@ def inspect_trace(
                     "MISSING_CALL",
                     f"expected call {i} ({expected.name!r}) was not emitted",
                     index=i,
-                    details={"expected": expected.model_dump(mode="json")},
+                    details={"expected": expected.as_dict()},
                 )
             )
         for i in extra_indexes:
@@ -680,6 +678,8 @@ def inspect_trace(
         }
         if expected is None:
             expected_values_info["reason"] = "no expected call for this index"
+        elif "arguments" not in expected.model_fields_set:
+            expected_values_info["reason"] = "expected call supplies no arguments"
         elif not json_info["valid"]:
             expected_values_info["reason"] = "arguments are not a valid JSON object"
         else:

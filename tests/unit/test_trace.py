@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from support import READ_PDF, load_fixture, make_trace_dict, write_json
+from toolcall_replay.assemble import assemble
 from toolcall_replay.trace import TraceError, load_trace, trace_from_dict
 
 
@@ -163,6 +164,19 @@ def test_token_ids_must_be_non_negative_integers() -> None:
         with pytest.raises(TraceError) as excinfo:
             trace_from_dict(data)
         assert excinfo.value.code == "INVALID_TRACE"
+
+
+def test_server_generated_call_ids_are_kept_but_ignored_by_assembly() -> None:
+    data = load_fixture()
+    data["observed"][0]["id"] = "call_abc123"
+    data["observed"][0]["type"] = "function"
+
+    trace = trace_from_dict(data)
+    calls = assemble(trace.observed)
+
+    assert trace.observed[0].id == "call_abc123"
+    assert calls[0].name == "read_pdf"
+    assert calls[0].arguments == '{"page": 1'
 
 
 def test_observed_fragments_must_be_strings_or_null() -> None:

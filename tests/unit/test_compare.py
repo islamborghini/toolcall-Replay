@@ -484,6 +484,49 @@ def test_float_is_not_strictly_equal_to_expected_integer() -> None:
     assert diff["actual_type"] == "number"
 
 
+def test_expected_call_without_arguments_skips_value_check() -> None:
+    trace = trace_from_dict(
+        make_trace_dict(
+            [
+                {"step": 2, "index": 0, "name": "read_pdf"},
+                {"step": 3, "index": 0, "arguments": '{"page": 1}'},
+            ],
+            expected=[{"index": 0, "name": "read_pdf"}],
+        )
+    )
+
+    result = inspect_trace(trace)
+
+    assert result["status"] == "pass"
+    assert result["checks"]["names"]["status"] == "pass"
+    assert result["checks"]["json"]["status"] == "pass"
+    assert result["checks"]["schema"]["status"] == "pass"
+    assert result["checks"]["expected_values"]["status"] == "skipped"
+    assert result["calls"][0]["expected"] == {"index": 0, "name": "read_pdf"}
+    assert (
+        result["calls"][0]["expected_values"]["reason"]
+        == "expected call supplies no arguments"
+    )
+
+
+def test_explicit_null_expected_arguments_is_still_checked() -> None:
+    trace = trace_from_dict(
+        make_trace_dict(
+            [
+                {"step": 2, "index": 0, "name": "read_pdf"},
+                {"step": 3, "index": 0, "arguments": '{"page": 1}'},
+            ],
+            expected=[{"index": 0, "name": "read_pdf", "arguments": None}],
+        )
+    )
+
+    result = inspect_trace(trace)
+
+    assert codes(result) == ["EXPECTED_VALUE_MISMATCH"]
+    assert result["checks"]["expected_values"]["status"] == "fail"
+    assert result["findings"][0]["details"]["diffs"][0]["expected_type"] == "null"
+
+
 def test_unknown_tool_name_fails_schema_check() -> None:
     trace = trace_from_dict(
         make_trace_dict(
