@@ -20,6 +20,7 @@ from .compare import (
     trace_meta,
 )
 from .export import ExportError, export_bundle
+from .report import ViewerError, generate_viewer
 from .schedules import search_boundary_pair
 from .runner import (
     MAX_TIMEOUT_SECONDS,
@@ -240,6 +241,35 @@ def _build_parser() -> argparse.ArgumentParser:
         help="optional pinned requirements.lock to copy into the exported directory",
     )
     export_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit exactly one JSON result on stdout",
+    )
+
+    visualize_parser = subparsers.add_parser(
+        "visualize",
+        help="build a self-contained offline HTML viewer from saved results",
+        description=(
+            "Generate one self-contained HTML file from a saved isolate result "
+            "(and optionally a compare result and exported bundle). Open it "
+            "offline in a browser; no server, network or external assets are used."
+        ),
+    )
+    visualize_parser.add_argument(
+        "--isolate", required=True, help="saved JSON result from `toolcall-replay isolate`"
+    )
+    visualize_parser.add_argument(
+        "--out", required=True, help="path of the HTML file to write"
+    )
+    visualize_parser.add_argument(
+        "--compare", help="optional saved JSON result from `toolcall-replay compare`"
+    )
+    visualize_parser.add_argument(
+        "--export",
+        dest="export_dir",
+        help="optional exported bundle directory (test_repro.py, report.md, fixture.json, requirements.lock)",
+    )
+    visualize_parser.add_argument(
         "--json",
         action="store_true",
         help="emit exactly one JSON result on stdout",
@@ -1280,6 +1310,110 @@ def _run_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_viewer_input(path: str, option: str, expected_command: str) -> dict[str, Any]:
+    input_path = Path(path)
+    try:
+        data = json.loads(input_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ViewerError(
+            "VISUALIZE_INPUT_INVALID",
+            f"could not read {option} JSON {_display_path(input_path)}: {exc}",
+        ) from None
+    if not isinstance(data, dict):
+        raise ViewerError(
+            "VISUALIZE_INPUT_INVALID", f"{option} JSON must be an object"
+        )
+    if data.get("command") != expected_command:
+        raise ViewerError(
+            "VISUALIZE_INPUT_INVALID",
+            f"{option} JSON is not a `{expected_command}` result "
+            f"(command={data.get('command')!r})",
+        )
+    return data
+
+
+def format_visualize_human(result: Mapping[str, Any]) -> str:
+    lines = [
+        f"Wrote offline viewer to {result.get('out_file')} "
+        f"({result.get('bytes')} bytes, {result.get('runs')} runs, "
+        f"{result.get('boundary_offsets')} boundary offsets)",
+        "Source revisions: "
+        + ("; ".join(result.get("source_revisions") or []) or "not recorded"),
+        "Default comparison: A="
+        + str((result.get("defaults") or {}).get("a"))
+        + " vs B="
+        + str((result.get("defaults") or {}).get("b")),
+        "Attached artifacts: " + (", ".join(result.get("artifacts") or []) or "none"),
+        "Open the file directly in a browser; it makes no network requests.",
+    ]
+    return "\n".join(lines)
+
+
+def _run_visualize(args: argparse.Namespace) -> int:
+    isolate_path = _display_path(args.isolate)
+    try:
+        isolate = _load_viewer_input(args.isolate, "--isolate", "isolate")
+        compare = (
+            _load_viewer_input(args.compare, "--compare", "compare")
+            if args.compare
+            else None
+        )
+        if args.export_dir:
+            export_path = Path(args.export_dir)
+            required = ("test_repro.py", "report.md", "fixture.json")
+            missing = [
+                name for name in required if not (export_path / name).exists()
+            ]
+            if not export_path.is_dir() or missing:
+                raise ViewerError(
+                    "VISUALIZE_EXPORT_INVALID",
+                    f"--export directory {_display_path(export_path)} is missing "
+                    f"required files: {missing or ['<not a directory>']}",
+                )
+        result = generate_viewer(
+            isolate,
+            args.out,
+            compare=compare,
+            export_dir=args.export_dir,
+        )
+    except ViewerError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            _write_json(
+                error_result(
+                    exc.to_dict(),
+                    path=isolate_path,
+                    command="visualize",
+                    status="error",
+                    exit_code=2,
+                )
+            )
+        return 2
+    except Exception as exc:
+        error = {
+            "code": "EVALUATION_ERROR",
+            "message": f"viewer generation failed: {type(exc).__name__}: {exc}",
+        }
+        sys.stderr.write(f"{PROG}: {error['code']}: {error['message']}\n")
+        if args.json:
+            _write_json(
+                error_result(
+                    error,
+                    path=isolate_path,
+                    command="visualize",
+                    status="error",
+                    exit_code=2,
+                )
+            )
+        return 2
+
+    if args.json:
+        _write_json(result)
+    else:
+        _write_stdout(format_visualize_human(result) + "\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -1293,6 +1427,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_isolate(args)
     if args.command == "export":
         return _run_export(args)
+    if args.command == "visualize":
+        return _run_visualize(args)
     parser.print_usage(sys.stderr)
     return 2
 
