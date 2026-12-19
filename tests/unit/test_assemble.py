@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from support import READ_PDF, load_fixture
+import pytest
+
+from support import INTERLEAVED, READ_PDF
 from toolcall_replay.assemble import Fragment, assemble
 from toolcall_replay.trace import load_trace
 
@@ -80,7 +82,7 @@ def test_event_with_no_fragments_creates_an_empty_call() -> None:
 
 
 def test_interleaved_calls_are_grouped_by_index_with_order_preserved() -> None:
-    trace = load_trace(load_fixture_path())
+    trace = load_trace(INTERLEAVED)
     calls = assemble(trace.observed)
 
     assert [c.index for c in calls] == [0, 1]
@@ -153,7 +155,20 @@ def test_unicode_and_escaped_quotes_survive_assembly_across_fragments() -> None:
     assert calls[0].arguments == '{"q": "naïve \\"tools\\" ☕"}'
 
 
-def load_fixture_path():
-    from support import INTERLEAVED
-
-    return INTERLEAVED
+@pytest.mark.parametrize(
+    "bad_event",
+    [
+        {"step": "1", "index": 0},
+        {"step": 0, "index": 0},
+        {"step": True, "index": 0},
+        {"step": 1, "index": "0"},
+        {"step": 1, "index": -1},
+        {"step": 1, "index": False},
+        {"step": 1, "index": 0, "arguments": {}},
+        {"step": 1, "index": 0, "name": 42},
+        {"step": 1, "index": 0, "arguments": 42},
+    ],
+)
+def test_mapping_events_are_validated_without_coercion(bad_event) -> None:
+    with pytest.raises(ValueError):
+        assemble([bad_event])

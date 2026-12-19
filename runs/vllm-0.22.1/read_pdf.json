@@ -7,8 +7,14 @@
     "sha256": "809763d9a4808198e06810b3719fc5edbb5490a8d1dbdbf7da2899916acbfdf7"
   },
   "command": ".venv/bin/python scripts/record_legacy_run.py",
+  "setup_commands": [
+    "git clone --depth 1 --branch v0.22.1 https://github.com/vllm-project/vllm.git ../toolcall-vllm-0221",
+    "uv venv --python 3.12 .venv-legacy",
+    "VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -e ../toolcall-vllm-0221",
+    "uv sync --python 3.12"
+  ],
   "reproduce": "uv run --python 3.12 pytest tests/integration/test_legacy_probe.py -q",
-  "normalization": "transient tool call ids are stripped when comparing fresh runs and the recorded observation",
+  "normalization": "transient event metadata (tool call id and type) is stripped when comparing fresh runs and the recorded observation; raw values stay in the runs below",
   "runs": [
     {
       "ok": true,
@@ -21,6 +27,7 @@
         "platform": "macOS-15.7.4-arm64-arm-64bit",
         "machine": "arm64",
         "vllm_version": "0.22.1",
+        "vllm_distribution_version": "0.22.1+cpu",
         "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
         "vllm_worktree_dirty": false,
         "vllm_worktree_dirty_scope": "tracked files only",
@@ -35,7 +42,7 @@
         {
           "step": 2,
           "index": 0,
-          "id": "call_703688ad5fc14db88ef19649",
+          "id": "call_d4726e4683604e808dc63b64",
           "name": "read_pdf",
           "arguments": ""
         },
@@ -74,6 +81,7 @@
         "platform": "macOS-15.7.4-arm64-arm-64bit",
         "machine": "arm64",
         "vllm_version": "0.22.1",
+        "vllm_distribution_version": "0.22.1+cpu",
         "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
         "vllm_worktree_dirty": false,
         "vllm_worktree_dirty_scope": "tracked files only",
@@ -88,7 +96,7 @@
         {
           "step": 2,
           "index": 0,
-          "id": "call_3ad2433da3a34e39851f9730",
+          "id": "call_845f788aabb04a22b17a25da",
           "name": "read_pdf",
           "arguments": ""
         },

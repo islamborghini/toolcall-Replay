@@ -25,17 +25,25 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from toolcall_replay.compare import inspect_trace
-from toolcall_replay.runner import build_probe_payload, run_worker
+from toolcall_replay.runner import (
+    WorkerError,
+    build_probe_payload,
+    normalize_events,
+    run_worker,
+)
 from toolcall_replay.trace import load_trace
 
 TRACE_REL = "fixtures/qwen3/read_pdf.json"
 OUT_DIR = ROOT / "runs" / "vllm-0.22.1"
 LEGACY_PYTHON = ROOT / ".venv-legacy" / "bin" / "python"
 ADAPTER = ROOT / "adapters" / "vllm_legacy.py"
-
-
-def strip_transient_ids(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{k: v for k, v in event.items() if k != "id"} for event in events]
+SETUP_COMMANDS = [
+    "git clone --depth 1 --branch v0.22.1 https://github.com/vllm-project/vllm.git ../toolcall-vllm-0221",
+    "uv venv --python 3.12 .venv-legacy",
+    "VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -e ../toolcall-vllm-0221",
+    "uv sync --python 3.12",
+    ".venv/bin/python scripts/record_legacy_run.py",
+]
 
 
 def write_lock(fingerprint: dict[str, Any]) -> None:
@@ -52,11 +60,17 @@ def write_lock(fingerprint: dict[str, Any]) -> None:
         if not line.startswith("-e file://")
     ]
     header = [
-        "# Dependency lock for the legacy probe environment (uv pip freeze).",
+        "# Dependency lock for the legacy probe environment (uv pip freeze output below).",
         f"# Python {fingerprint['python']} on {fingerprint['platform']}.",
         "# The editable vLLM checkout path is redacted; it was:",
-        f"#   {fingerprint['vllm_repo_remote']} tag v0.22.1 @ {fingerprint['vllm_commit']}",
-        f"#   vllm {fingerprint['vllm_version']} editable, built with VLLM_TARGET_DEVICE=empty",
+        f"#   repo: {fingerprint['vllm_repo_remote']}",
+        f"#   tag v0.22.1 @ {fingerprint['vllm_commit']}",
+        f"#   distribution: {fingerprint.get('vllm_distribution_version')} "
+        f"(module __version__: {fingerprint['vllm_version']}), editable, "
+        "built with VLLM_TARGET_DEVICE=empty",
+        f"#   setup: {SETUP_COMMANDS[0]}",
+        f"#   setup: {SETUP_COMMANDS[1]}",
+        f"#   setup: {SETUP_COMMANDS[2]}",
         "-e file://$VLLM_CHECKOUT",
     ]
     lock = "\n".join(header + lines) + "\n"
@@ -77,15 +91,16 @@ def main() -> int:
     if not all(run.get("ok") for run in runs):
         raise SystemExit("probe run failed: " + json.dumps(runs, indent=2))
 
-    recorded = [
-        event.model_dump(exclude_none=True) for event in (trace.observed or [])
-    ]
-    normalized = [strip_transient_ids(run["events"]) for run in runs]
+    recorded = normalize_events(
+        [event.model_dump(exclude_none=True) for event in (trace.observed or [])]
+    )
+    normalized = [normalize_events(run["events"]) for run in runs]
     fresh_match = normalized[0] == normalized[1]
     recorded_match = all(events == recorded for events in normalized)
 
     result = inspect_trace(trace, events=runs[0]["events"], evidence="replayed")
-    call = result["calls"][0]
+    calls = result.get("calls") or []
+    call = calls[0] if calls else None
     artifact = {
         "schema_version": 1,
         "kind": "probe_run",
@@ -94,19 +109,21 @@ def main() -> int:
             "path": TRACE_REL,
             "sha256": hashlib.sha256(trace_path.read_bytes()).hexdigest(),
         },
-        "command": ".venv/bin/python scripts/record_legacy_run.py",
+        "command": SETUP_COMMANDS[-1],
+        "setup_commands": SETUP_COMMANDS[:-1],
         "reproduce": "uv run --python 3.12 pytest tests/integration/test_legacy_probe.py -q",
         "normalization": (
-            "transient tool call ids are stripped when comparing fresh runs "
-            "and the recorded observation"
+            "transient event metadata (tool call id and type) is stripped when "
+            "comparing fresh runs and the recorded observation; raw values stay "
+            "in the runs below"
         ),
         "runs": runs,
         "comparison": {
             "fresh_runs_match": fresh_match,
             "recorded_observation_match": recorded_match,
-            "name": call["name"],
-            "assembled_arguments": call["arguments"],
-            "json_valid": call["json"]["valid"],
+            "name": call["name"] if call else None,
+            "assembled_arguments": call["arguments"] if call else None,
+            "json_valid": call["json"]["valid"] if call else None,
             "findings": [finding["code"] for finding in result["findings"]],
             "status": result["status"],
         },
@@ -137,4 +154,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except WorkerError as exc:
+        print(f"probe failed [{exc.code}]: {exc.message}", file=sys.stderr)
+        if exc.stderr:
+            print(exc.stderr[-4000:], file=sys.stderr)
+        raise SystemExit(2) from None

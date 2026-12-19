@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +78,14 @@ def write_json(path: Path, data: Any) -> Path:
     return Path(path)
 
 
+def subprocess_env() -> dict[str, str]:
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    src = str(REPO_ROOT / "src")
+    env["PYTHONPATH"] = src if not existing else src + os.pathsep + existing
+    return env
+
+
 def run_cli(*args: Any) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "toolcall_replay", *(str(a) for a in args)],
@@ -84,4 +93,5 @@ def run_cli(*args: Any) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
         check=False,
+        env=subprocess_env(),
     )

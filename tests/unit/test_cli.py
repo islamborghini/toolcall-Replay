@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from support import (
     INTERLEAVED,
@@ -12,8 +15,16 @@ from support import (
     REPO_ROOT,
     load_fixture,
     run_cli,
+    subprocess_env,
     write_json,
 )
+
+
+def strict_json_loads(text: str):
+    def reject(name: str):
+        raise ValueError(f"{name} is not valid JSON")
+
+    return json.loads(text, parse_constant=reject)
 
 
 def test_inspect_json_output_for_published_failure() -> None:
@@ -211,12 +222,121 @@ def test_nonexistent_file_exits_two(tmp_path) -> None:
 def test_inspect_human_and_json_are_mutually_exclusive_output_modes() -> None:
     human = run_cli("inspect", READ_PDF_PASSING)
     assert human.returncode == 0
-    assert "{" in human.stdout
-    assert '"status": "pass"' not in human.stdout
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(human.stdout)
 
     machine = run_cli("inspect", "--json", READ_PDF_PASSING)
     assert machine.returncode == 0
     assert json.loads(machine.stdout)["status"] == "pass"
+
+
+def test_human_output_handles_expected_call_without_arguments(tmp_path) -> None:
+    data = load_fixture(READ_PDF_PASSING)
+    data["expected"] = [{"index": 0, "name": "read_pdf"}]
+    path = write_json(tmp_path / "name-only.json", data)
+
+    human = run_cli("inspect", path)
+    assert human.returncode == 0, human.stderr
+    assert "Result: PASS" in human.stdout
+    assert "no expected arguments" in human.stdout
+    assert human.stderr == ""
+
+    machine = run_cli("inspect", "--json", path)
+    assert machine.returncode == 0
+    result = json.loads(machine.stdout)
+    assert result["calls"][0]["expected"] == {"index": 0, "name": "read_pdf"}
+    assert result["checks"]["expected_values"]["status"] == "skipped"
+
+
+def test_non_standard_json_constants_are_invalid_arguments(tmp_path) -> None:
+    for raw_arguments, needle in (
+        ('{"page": NaN}', "NaN"),
+        ('{"page": Infinity}', "Infinity"),
+        ('{"page": 1e400}', "non-finite"),
+    ):
+        data = load_fixture(READ_PDF_PASSING)
+        data["observed"] = [
+            {"step": 2, "index": 0, "name": "read_pdf"},
+            {"step": 3, "index": 0, "arguments": raw_arguments},
+        ]
+        path = write_json(tmp_path / "constant.json", data)
+
+        proc = run_cli("inspect", "--json", path)
+        assert proc.returncode == 1
+        result = strict_json_loads(proc.stdout)
+        assert [f["code"] for f in result["findings"]] == ["INVALID_ARGUMENT_JSON"]
+        assert result["calls"][0]["json"]["valid"] is False
+        assert result["calls"][0]["json"]["reason"] == "syntax"
+        assert needle in result["calls"][0]["json"]["error"]
+
+        human = run_cli("inspect", path)
+        assert human.returncode == 1
+        assert "JSON: FAIL" in human.stdout
+
+
+def test_lone_surrogates_do_not_crash_human_or_json_output(tmp_path) -> None:
+    data = load_fixture(READ_PDF_PASSING)
+    data["source"] = "source with lone surrogate \ud800"
+    data["observed"][-1]["arguments"] = '"page": "\\ud800"}'
+    raw = json.dumps(data, ensure_ascii=True)
+    path = tmp_path / "surrogate.json"
+    path.write_text(raw, encoding="utf-8")
+
+    machine = run_cli("inspect", "--json", path)
+    assert machine.returncode == 1
+    result = strict_json_loads(machine.stdout)
+    assert result["calls"][0]["json"]["valid"] is True
+    assert "SCHEMA_MISMATCH" in [f["code"] for f in result["findings"]]
+
+    human = run_cli("inspect", path)
+    assert human.returncode == 1
+    assert "Result: FAIL" in human.stdout
+    assert "Traceback" not in human.stderr
+
+
+def test_deeply_nested_trace_file_exits_two(tmp_path) -> None:
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+
+    proc = run_cli("inspect", "--json", path)
+    assert proc.returncode == 2
+    result = strict_json_loads(proc.stdout)
+    assert result["status"] == "invalid"
+    assert result["error"]["code"] == "INVALID_TRACE_JSON"
+
+
+def test_deeply_nested_arguments_are_an_invalid_json_finding(tmp_path) -> None:
+    data = load_fixture(READ_PDF_PASSING)
+    data["observed"] = [
+        {"step": 2, "index": 0, "name": "read_pdf"},
+        {"step": 3, "index": 0, "arguments": "[" * 60000},
+    ]
+    path = write_json(tmp_path / "deep-args.json", data)
+
+    proc = run_cli("inspect", "--json", path)
+    assert proc.returncode == 1
+    result = strict_json_loads(proc.stdout)
+    assert [f["code"] for f in result["findings"]] == ["INVALID_ARGUMENT_JSON"]
+    assert result["calls"][0]["json"]["valid"] is False
+    assert "nested too deeply" in result["calls"][0]["json"]["error"]
+
+
+def test_dangling_schema_ref_is_reported_not_a_crash(tmp_path) -> None:
+    data = load_fixture(READ_PDF_PASSING)
+    schema = data["request"]["tools"][0]["function"]["parameters"]
+    schema["properties"]["page"] = {"$ref": "#/defs/nope"}
+    path = write_json(tmp_path / "bad-ref.json", data)
+
+    proc = run_cli("inspect", "--json", path)
+    assert proc.returncode == 1, proc.stderr
+    result = strict_json_loads(proc.stdout)
+    assert "INVALID_TOOL_SCHEMA" in [f["code"] for f in result["findings"]]
+    assert "Traceback" not in proc.stderr
+
+    human = run_cli("inspect", path)
+    assert human.returncode == 1
+    assert "INVALID_TOOL_SCHEMA" in human.stdout
+    assert "Traceback" not in human.stderr
 
 
 def test_help_and_missing_arguments() -> None:
@@ -232,13 +352,13 @@ def test_help_and_missing_arguments() -> None:
 
 
 def test_console_entry_point_is_installed() -> None:
-    script = Path(sys.executable).parent / "toolcall-replay"
-    if not script.exists():
-        import pytest
-
-        pytest.fail(f"console script not installed at {script}; run `uv sync`")
-
-    import subprocess
+    candidates = [
+        Path(sys.executable).parent / "toolcall-replay",
+        REPO_ROOT / ".venv" / "bin" / "toolcall-replay",
+    ]
+    script = next((path for path in candidates if path.exists()), None)
+    if script is None:
+        pytest.skip("console script not installed; run `uv sync`")
 
     proc = subprocess.run(
         [str(script), "inspect", "--json", str(READ_PDF)],

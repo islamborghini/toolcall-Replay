@@ -110,7 +110,7 @@ class ExpectedCall(_StrictModel):
 class Trace(_StrictModel):
     schema_version: Literal[1]
     source: str | None = None
-    kind: Literal["parser_fixture", "recorded", "synthetic"] = "parser_fixture"
+    kind: Literal["parser_fixture", "recorded", "synthetic"]
     engine: EngineInfo
     tokenizer: TokenizerInfo
     request: ChatRequest
@@ -165,6 +165,10 @@ class Trace(_StrictModel):
         return self
 
 
+def _reject_json_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
 def _validation_error_message(exc: ValidationError) -> tuple[str, dict[str, Any]]:
     errors: list[dict[str, str]] = []
     for err in exc.errors():
@@ -204,7 +208,14 @@ def trace_from_dict(data: Any) -> Trace:
             {"field": "schema_version"},
         )
     version = data["schema_version"]
-    if isinstance(version, bool) or version != SCHEMA_VERSION:
+    if type(version) is not int:
+        raise TraceError(
+            "INVALID_TRACE",
+            f"schema_version must be the integer {SCHEMA_VERSION}, "
+            f"got {type(version).__name__} {version!r}",
+            {"field": "schema_version"},
+        )
+    if version != SCHEMA_VERSION:
         raise TraceError(
             "UNSUPPORTED_SCHEMA_VERSION",
             f"unsupported schema_version {version!r}; this build supports "
@@ -244,13 +255,23 @@ def load_trace(path: str | Path) -> Trace:
         ) from None
 
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         raise TraceError(
             "INVALID_TRACE_JSON",
             f"trace file is not valid JSON: {exc.msg} "
             f"(line {exc.lineno}, column {exc.colno})",
             {"line": exc.lineno, "column": exc.colno, "position": exc.pos},
+        ) from None
+    except RecursionError:
+        raise TraceError(
+            "INVALID_TRACE_JSON",
+            "trace file is nested too deeply to decode",
+        ) from None
+    except ValueError as exc:
+        raise TraceError(
+            "INVALID_TRACE_JSON",
+            f"trace file is not valid JSON: {exc}",
         ) from None
     return trace_from_dict(data)
 

@@ -8,6 +8,7 @@ emitted by a parser worker). The evaluator never executes a tool.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -78,6 +79,20 @@ def _empty_json_info(reason: str | None = "incomplete") -> dict[str, Any]:
     }
 
 
+def _reject_json_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _contains_non_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_non_finite(item) for item in value)
+    return False
+
+
 def check_json(arguments: str | None) -> dict[str, Any]:
     """Decode a complete arguments string; report JSON syntax and object shape."""
 
@@ -103,7 +118,7 @@ def check_json(arguments: str | None) -> dict[str, Any]:
         )
         return info
     try:
-        value = json.loads(arguments)
+        value = json.loads(arguments, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         info.update(
             {
@@ -121,6 +136,36 @@ def check_json(arguments: str | None) -> dict[str, Any]:
                 "unexpected end of JSON input (possibly a missing closing brace "
                 "or bracket)"
             )
+        return info
+    except RecursionError:
+        info.update(
+            {
+                "valid": False,
+                "parsed": False,
+                "error": "JSON is nested too deeply to decode",
+                "reason": "syntax",
+            }
+        )
+        return info
+    except ValueError as exc:
+        info.update(
+            {
+                "valid": False,
+                "parsed": False,
+                "error": str(exc),
+                "reason": "syntax",
+            }
+        )
+        return info
+    if _contains_non_finite(value):
+        info.update(
+            {
+                "valid": False,
+                "parsed": False,
+                "error": "JSON number is out of range (non-finite)",
+                "reason": "syntax",
+            }
+        )
         return info
     if not isinstance(value, dict):
         info.update(
@@ -240,6 +285,10 @@ def _validate_against_schema(
         ]
     except SchemaError as exc:
         return None, f"invalid schema for tool {name!r}: {exc.message}"
+    except Exception as exc:
+        return None, (
+            f"invalid schema for tool {name!r}: {type(exc).__name__}: {exc}"
+        )
     errors.sort(key=lambda item: (item["path"], item["message"]))
     return errors, None
 
@@ -379,7 +428,7 @@ def _incomplete_result(
     for call in calls:
         expected = expected_by_index.get(call.index)
         shell = _call_shell(call, expected)
-        tool_name = expected.name if expected is not None else call.name
+        tool_name = call.name
         shell["checks"] = {
             "name": SKIPPED,
             "json": SKIPPED,
@@ -515,10 +564,15 @@ def inspect_trace(
                 )
             )
         if missing_indexes or extra_indexes:
+            expected_detail = (
+                f"expected {len(trace.expected)} call(s) at indexes "
+                f"0..{len(trace.expected) - 1}"
+                if trace.expected
+                else "expected no calls"
+            )
             checks["tool_count"] = _check(
                 FAIL,
-                f"expected {len(trace.expected)} call(s) at indexes "
-                f"0..{len(trace.expected) - 1}; emitted indexes "
+                f"{expected_detail}; emitted indexes "
                 f"{[call.index for call in calls]}",
             )
         else:
@@ -599,7 +653,7 @@ def inspect_trace(
             )
         json_statuses.append(call_checks["json"])
 
-        schema_tool_name = expected.name if expected is not None else call.name
+        schema_tool_name = call.name
         schema_info: dict[str, Any] = {
             "status": SKIPPED,
             "tool": schema_tool_name,
@@ -608,6 +662,10 @@ def inspect_trace(
         }
         if not json_info["valid"]:
             schema_info["reason"] = "arguments are not a valid JSON object"
+        elif not schema_tool_name:
+            schema_info["reason"] = (
+                "call emitted no usable tool name; schema not selected"
+            )
         else:
             found, schema = _find_tool_schema(trace, schema_tool_name)
             if not found:
@@ -633,7 +691,7 @@ def inspect_trace(
                 )
             else:
                 errors, schema_error = _validate_against_schema(
-                    json_info["value"], schema, schema_tool_name or ""
+                    json_info["value"], schema, schema_tool_name
                 )
                 if schema_error is not None:
                     call_checks["schema"] = FAIL
@@ -725,15 +783,24 @@ def inspect_trace(
         checks["names"] = _check(SKIPPED, "trace supplies no expected calls")
     else:
         status = _aggregate(name_statuses)
-        if status is None:
-            if len(trace.expected) == 0:
-                checks["names"] = _check(PASS, "no calls expected or emitted")
-            else:
-                checks["names"] = _check(SKIPPED, "no calls were emitted")
-        elif status == FAIL:
+        if status == FAIL:
             checks["names"] = _check(FAIL, "one or more call names differ")
-        else:
+        elif missing_indexes:
+            checks["names"] = _check(
+                SKIPPED,
+                f"{len(missing_indexes)} expected call(s) missing; emitted "
+                "names checked where present",
+            )
+        elif len(trace.expected) == 0 and not calls:
+            checks["names"] = _check(PASS, "no calls expected or emitted")
+        elif len(trace.expected) == 0:
+            checks["names"] = _check(
+                SKIPPED, "trace expects no calls; emitted calls are unexpected"
+            )
+        elif status == PASS:
             checks["names"] = _check(PASS, "emitted call names match expectations")
+        else:
+            checks["names"] = _check(SKIPPED, "no emitted call names to compare")
 
     json_status = _aggregate(json_statuses)
     if json_status is None:
@@ -767,17 +834,25 @@ def inspect_trace(
         )
     else:
         status = _aggregate(expected_value_statuses)
-        if status is None:
+        if status == FAIL:
+            checks["expected_values"] = _check(
+                FAIL, "one or more decoded argument values differ from expectations"
+            )
+        elif missing_indexes:
+            checks["expected_values"] = _check(
+                SKIPPED,
+                f"{len(missing_indexes)} expected call(s) missing; expected "
+                "values not fully checked",
+            )
+        elif status is None:
             if len(trace.expected) == 0 and not calls:
-                checks["expected_values"] = _check(PASS, "no calls expected or emitted")
+                checks["expected_values"] = _check(
+                    PASS, "no calls expected or emitted"
+                )
             else:
                 checks["expected_values"] = _check(
                     SKIPPED, "expected values were not evaluated"
                 )
-        elif status == FAIL:
-            checks["expected_values"] = _check(
-                FAIL, "one or more decoded argument values differ from expectations"
-            )
         else:
             checks["expected_values"] = _check(
                 PASS, "all decoded arguments match expected values"

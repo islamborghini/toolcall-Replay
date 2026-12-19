@@ -64,6 +64,62 @@ def test_missing_schema_version_is_invalid() -> None:
     assert excinfo.value.code == "INVALID_TRACE"
 
 
+@pytest.mark.parametrize("bad_version", [1.0, "1", True, None])
+def test_schema_version_must_be_the_integer_one(bad_version) -> None:
+    data = load_fixture()
+    data["schema_version"] = bad_version
+
+    with pytest.raises(TraceError) as excinfo:
+        trace_from_dict(data)
+
+    assert excinfo.value.code == "INVALID_TRACE"
+    assert "schema_version" in excinfo.value.message
+
+
+def test_missing_kind_is_rejected() -> None:
+    data = load_fixture()
+    del data["kind"]
+
+    with pytest.raises(TraceError) as excinfo:
+        trace_from_dict(data)
+
+    assert excinfo.value.code == "INVALID_TRACE"
+    assert "kind" in excinfo.value.message
+
+
+def test_non_standard_json_constants_in_trace_file_are_rejected(tmp_path) -> None:
+    raw = READ_PDF.read_text(encoding="utf-8").replace(
+        '"messages": []', '"messages": [NaN]'
+    )
+    path = tmp_path / "nan.json"
+    path.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(TraceError) as excinfo:
+        load_trace(path)
+
+    assert excinfo.value.code == "INVALID_TRACE_JSON"
+
+
+def test_deeply_nested_trace_file_is_rejected(tmp_path) -> None:
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+
+    with pytest.raises(TraceError) as excinfo:
+        load_trace(path)
+
+    assert excinfo.value.code == "INVALID_TRACE_JSON"
+
+
+def test_non_utf8_trace_file_is_rejected(tmp_path) -> None:
+    path = tmp_path / "binary.json"
+    path.write_bytes(b"\xff\xfe\x00\x01")
+
+    with pytest.raises(TraceError) as excinfo:
+        load_trace(path)
+
+    assert excinfo.value.code == "INVALID_TRACE_JSON"
+
+
 def test_truncated_json_file_is_rejected(tmp_path) -> None:
     path = tmp_path / "truncated.json"
     path.write_text('{"schema_version": 1, "chunks": [', encoding="utf-8")

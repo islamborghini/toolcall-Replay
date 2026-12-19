@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
+
+from support import REPO_ROOT, subprocess_env
 
 
 def test_core_imports_without_torch_vllm_or_network() -> None:
@@ -18,6 +21,8 @@ def test_core_imports_without_torch_vllm_or_network() -> None:
     )
     proc = subprocess.run(
         [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        env=subprocess_env(),
         text=True,
         capture_output=True,
         check=False,
@@ -27,15 +32,19 @@ def test_core_imports_without_torch_vllm_or_network() -> None:
 
 
 def test_pyproject_keeps_vllm_out_of_core_dependencies() -> None:
-    from pathlib import Path
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = data["project"]
 
-    root = Path(__file__).resolve().parents[2]
-    text = (root / "pyproject.toml").read_text(encoding="utf-8")
-    start = text.index("dependencies = [")
-    end = text.index("]", start)
-    dependencies = text[start:end].lower()
-    assert "vllm" not in dependencies
-    assert "torch" not in dependencies
-    assert "pydantic" in dependencies
-    assert "jsonschema" in dependencies
-    assert 'requires-python = ">=3.12' in text
+    dependencies = [dep.lower() for dep in project["dependencies"]]
+    optional = [
+        dep.lower()
+        for group in project.get("optional-dependencies", {}).values()
+        for dep in group
+    ]
+    for dep in dependencies + optional:
+        assert not dep.startswith(("vllm", "torch")), dep
+        assert "vllm" not in dep and "torch" not in dep, dep
+    assert any(dep.startswith("pydantic") for dep in dependencies)
+    assert any(dep.startswith("jsonschema") for dep in dependencies)
+    assert project["requires-python"].startswith(">=3.12")
+    assert project["scripts"]["toolcall-replay"] == "toolcall_replay.cli:main"

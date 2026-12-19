@@ -40,12 +40,23 @@ def _event_fields(
     if isinstance(event, Mapping):
         if "step" not in event or "index" not in event:
             raise ValueError("delta event is missing 'step' or 'index'")
-        return (
-            int(event["step"]),
-            int(event["index"]),
-            event.get("name"),
-            event.get("arguments"),
-        )
+        step = event["step"]
+        index = event["index"]
+        name = event.get("name")
+        arguments = event.get("arguments")
+        if type(step) is not int or step < 1:
+            raise ValueError(
+                f"delta event step must be a positive integer, got {step!r}"
+            )
+        if type(index) is not int or index < 0:
+            raise ValueError(
+                f"delta event index must be a non-negative integer, got {index!r}"
+            )
+        if name is not None and not isinstance(name, str):
+            raise ValueError("delta event name must be a string or null")
+        if arguments is not None and not isinstance(arguments, str):
+            raise ValueError("delta event arguments must be a string or null")
+        return step, index, name, arguments
     raise TypeError(f"unsupported delta event type: {type(event).__name__}")
 
 

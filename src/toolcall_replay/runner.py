@@ -10,10 +10,29 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .trace import Trace
+from pydantic import ValidationError
+
+from .trace import DeltaEvent, Trace
+
+PARSER_FAILURE_STAGE = "extract_tool_calls_streaming"
+TRANSIENT_EVENT_FIELDS = ("id", "type")
+
+
+def normalize_events(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Strip transient delta metadata (server call id, type) for comparisons."""
+
+    return [
+        {
+            key: value
+            for key, value in event.items()
+            if key not in TRANSIENT_EVENT_FIELDS
+        }
+        for event in events
+    ]
 
 
 class WorkerError(RuntimeError):
@@ -24,12 +43,14 @@ class WorkerError(RuntimeError):
         *,
         returncode: int | None = None,
         stderr: str = "",
+        result: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.returncode = returncode
         self.stderr = stderr
+        self.result = result
 
 
 def _tail(value: Any, limit: int = 4000) -> str:
@@ -47,11 +68,62 @@ def build_probe_payload(trace: Trace) -> dict[str, Any]:
         "schema_version": trace.schema_version,
         "engine": {"parser": trace.engine.parser},
         "tokenizer": trace.tokenizer.model_dump(mode="json", exclude_none=True),
-        "request": trace.request.model_dump(
-            mode="json", exclude_none=True, exclude_unset=True
-        ),
+        "request": trace.request.model_dump(mode="json", exclude_none=True),
         "chunks": [chunk.model_dump(mode="json") for chunk in trace.chunks],
     }
+
+
+def _worker_error_detail(parsed: Any) -> str:
+    if not isinstance(parsed, dict):
+        return ""
+    error = parsed.get("error")
+    if not isinstance(error, dict):
+        return ""
+    return f": {error.get('type', 'Error')}: {error.get('message', '')}"
+
+
+def _validate_worker_result(parsed: dict[str, Any], proc_stderr: str) -> dict[str, Any]:
+    if not isinstance(parsed.get("events"), list):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result is missing an 'events' list",
+            stderr=proc_stderr,
+            result=parsed,
+        )
+    if parsed.get("ok") is not True:
+        error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+        stage = str(error.get("stage", "unknown"))
+        code = (
+            "PARSER_EXCEPTION"
+            if stage == PARSER_FAILURE_STAGE
+            else "ADAPTER_ERROR"
+        )
+        detail = f"{error.get('type', 'Error')}: {error.get('message', 'unknown error')}"
+        raise WorkerError(
+            code,
+            f"worker failed at {stage}: {detail}",
+            stderr=proc_stderr,
+            result=parsed,
+        )
+
+    validated_events: list[dict[str, Any]] = []
+    for position, event in enumerate(parsed["events"]):
+        try:
+            validated = DeltaEvent.model_validate(event)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            location = ".".join(str(part) for part in first.get("loc", ())) or "<event>"
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker event {position} is invalid: {location}: {first.get('msg')}",
+                stderr=proc_stderr,
+                result=parsed,
+            ) from None
+        validated_events.append(validated.model_dump(exclude_none=True))
+
+    result = dict(parsed)
+    result["events"] = validated_events
+    return result
 
 
 def run_worker(
@@ -65,7 +137,9 @@ def run_worker(
 
     The worker is a Python executable plus an adapter script; it reads JSON on
     stdin and writes one JSON result on stdout. Library diagnostics go to
-    stderr and are only surfaced when the worker fails.
+    stderr and are only surfaced when the worker fails. A worker that reports
+    ``ok: false`` raises ``PARSER_EXCEPTION`` (parser boundary failure) or
+    ``ADAPTER_ERROR`` (setup/adapter failure).
     """
 
     python_path = Path(python)
@@ -101,27 +175,32 @@ def run_worker(
             f"could not start worker {python_path}: {exc}",
         ) from None
 
+    parsed: Any = None
+    if proc.stdout.strip():
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            if proc.returncode == 0:
+                raise WorkerError(
+                    "ADAPTER_PROTOCOL_ERROR",
+                    f"worker did not emit valid JSON on stdout: {exc.msg}",
+                    returncode=proc.returncode,
+                    stderr=_tail(proc.stderr),
+                ) from None
+
     if proc.returncode != 0:
         raise WorkerError(
             "ADAPTER_ERROR",
-            f"worker exited with status {proc.returncode}",
+            f"worker exited with status {proc.returncode}{_worker_error_detail(parsed)}",
+            returncode=proc.returncode,
+            stderr=_tail(proc.stderr),
+            result=parsed if isinstance(parsed, dict) else None,
+        )
+    if not isinstance(parsed, dict):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker did not emit a JSON object on stdout",
             returncode=proc.returncode,
             stderr=_tail(proc.stderr),
         )
-    try:
-        result = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise WorkerError(
-            "ADAPTER_PROTOCOL_ERROR",
-            f"worker did not emit valid JSON on stdout: {exc.msg}",
-            returncode=proc.returncode,
-            stderr=_tail(proc.stderr),
-        ) from None
-    if not isinstance(result, dict) or not isinstance(result.get("events"), list):
-        raise WorkerError(
-            "ADAPTER_PROTOCOL_ERROR",
-            "worker result is missing an 'events' list",
-            returncode=proc.returncode,
-            stderr=_tail(proc.stderr),
-        )
-    return result
+    return _validate_worker_result(parsed, _tail(proc.stderr))

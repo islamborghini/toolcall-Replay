@@ -115,10 +115,12 @@ def _format_call(call: dict) -> list[str]:
         lines.append(f"  Schema: FAIL — {detail}")
 
     if call.get("expected") is not None:
-        expected_args = json.dumps(
-            call["expected"]["arguments"], ensure_ascii=False
-        )
-        lines.append(f"  Expected: {expected_args}")
+        expected = call["expected"]
+        if "arguments" in expected:
+            expected_args = json.dumps(expected["arguments"], ensure_ascii=False)
+            lines.append(f"  Expected: {expected_args}")
+        else:
+            lines.append("  Expected: <name only; no expected arguments>")
 
     expected_values = call["expected_values"]
     if call["checks"]["expected_values"] == "skipped":
@@ -233,8 +235,19 @@ def format_human(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _write_stdout(text: str) -> None:
+    data = text.encode("utf-8", errors="backslashreplace")
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        sys.stdout.flush()
+        buffer.write(data)
+        buffer.flush()
+    else:
+        sys.stdout.write(data.decode("utf-8"))
+
+
 def _write_json(result: dict) -> None:
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    _write_stdout(json.dumps(result, ensure_ascii=True, allow_nan=False) + "\n")
 
 
 def _run_inspect(args: argparse.Namespace) -> int:
@@ -247,11 +260,22 @@ def _run_inspect(args: argparse.Namespace) -> int:
             _write_json(error_result(exc.to_dict(), path=path))
         return 2
 
-    result = inspect_trace(trace, path=path)
+    try:
+        result = inspect_trace(trace, path=path)
+    except Exception as exc:
+        error = {
+            "code": "EVALUATION_ERROR",
+            "message": f"evaluation failed: {type(exc).__name__}: {exc}",
+        }
+        sys.stderr.write(f"{PROG}: {error['code']}: {error['message']}\n")
+        if args.json:
+            _write_json(error_result(error, path=path))
+        return 2
+
     if args.json:
         _write_json(result)
     else:
-        sys.stdout.write(format_human(result) + "\n")
+        _write_stdout(format_human(result) + "\n")
 
     if result["status"] in ("incomplete", "invalid"):
         error = result.get("error") or {}

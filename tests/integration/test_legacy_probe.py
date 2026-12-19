@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,12 @@ import pytest
 from support import READ_PDF, REPO_ROOT, RUNS, load_fixture
 from toolcall_replay.assemble import assemble
 from toolcall_replay.compare import inspect_trace
-from toolcall_replay.runner import build_probe_payload, run_worker
-from toolcall_replay.trace import load_trace
+from toolcall_replay.runner import (
+    build_probe_payload,
+    normalize_events,
+    run_worker,
+)
+from toolcall_replay.trace import load_trace, trace_from_dict
 
 TAG_COMMIT = "0decac0d96c42b49572498019f0a0e3600f50398"
 IMPORT_COMMAND = (
@@ -38,8 +43,24 @@ def legacy_python() -> Path:
     return path
 
 
-def strip_transient_ids(events: list[dict]) -> list[dict]:
-    return [{k: v for k, v in event.items() if k != "id"} for event in events]
+def recorded_events(trace) -> list[dict]:
+    return normalize_events(
+        [event.model_dump(exclude_none=True) for event in (trace.observed or [])]
+    )
+
+
+def test_recorded_ids_normalize_the_same_as_fresh_replay_events() -> None:
+    data = load_fixture()
+    data["observed"][0]["id"] = "call_recorded"
+    data["observed"][0]["type"] = "function"
+    trace = trace_from_dict(data)
+    replayed = [
+        {"step": 2, "index": 0, "id": "call_fresh", "name": "read_pdf", "arguments": ""},
+        {"step": 3, "index": 0, "arguments": "{"},
+        {"step": 4, "index": 0, "arguments": '"page": 1'},
+    ]
+
+    assert normalize_events(replayed) == recorded_events(trace)
 
 
 def test_probe_payload_contains_only_input_fields() -> None:
@@ -60,6 +81,8 @@ def test_probe_payload_contains_only_input_fields() -> None:
         "vocab": {"<tool_call>": 248058, "</tool_call>": 248059},
     }
     assert payload["request"]["tools"][0]["function"]["name"] == "read_pdf"
+    assert payload["request"]["messages"] == []
+    assert payload["request"]["tool_choice"] == "auto"
     assert [c["text"] for c in payload["chunks"]] == [
         c.text for c in trace.chunks
     ]
@@ -84,6 +107,7 @@ def test_legacy_parser_emits_recorded_fragments_twice_in_fresh_instances() -> No
 
         fingerprint = result["fingerprint"]
         assert fingerprint["vllm_version"] == "0.22.1"
+        assert fingerprint["vllm_distribution_version"].startswith("0.22.1")
         assert fingerprint["vllm_commit"] == TAG_COMMIT
         assert fingerprint["vllm_worktree_dirty"] is False
         assert fingerprint["python"].startswith("3.12")
@@ -92,10 +116,12 @@ def test_legacy_parser_emits_recorded_fragments_twice_in_fresh_instances() -> No
             "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser"
         )
         assert fingerprint["platform"]
+        assert {"step": 1, "text": "\n\n"} in result["content_events"]
+        assert {"step": 5, "text": ""} in result["content_events"]
 
-    recorded = [event.model_dump(exclude_none=True) for event in trace.observed]
-    assert strip_transient_ids(first["events"]) == recorded
-    assert strip_transient_ids(second["events"]) == recorded
+    recorded = recorded_events(trace)
+    assert normalize_events(first["events"]) == recorded
+    assert normalize_events(second["events"]) == recorded
     assert [event["step"] for event in first["events"]] == [2, 3, 4]
     assert any("id" in event for event in first["events"])
 
@@ -139,18 +165,23 @@ def test_saved_failing_run_artifact_matches_verified_revision() -> None:
     assert saved["kind"] == "probe_run"
     assert saved["evidence"] == "replayed"
     assert saved["trace"]["path"] == "fixtures/qwen3/read_pdf.json"
+    assert saved["trace"]["sha256"] == hashlib.sha256(READ_PDF.read_bytes()).hexdigest()
     assert len(saved["runs"]) == 2
+    assert any("toolcall-vllm-0221" in command for command in saved["setup_commands"])
+    assert all("/Users/" not in command for command in saved["setup_commands"])
 
-    recorded = [event.model_dump(exclude_none=True) for event in trace.observed]
+    recorded = recorded_events(trace)
     for run in saved["runs"]:
-        assert strip_transient_ids(run["events"]) == recorded
+        assert normalize_events(run["events"]) == recorded
         fingerprint = run["fingerprint"]
         assert fingerprint["vllm_version"] == "0.22.1"
+        assert fingerprint["vllm_distribution_version"].startswith("0.22.1")
         assert fingerprint["vllm_commit"] == TAG_COMMIT
         assert fingerprint["python"].startswith("3.12")
         assert fingerprint["import_command"] == IMPORT_COMMAND
         assert fingerprint["platform"]
         assert "/Users/" not in json.dumps(fingerprint)
+        assert {"step": 5, "text": ""} in run["content_events"]
 
     comparison = saved["comparison"]
     assert comparison["fresh_runs_match"] is True

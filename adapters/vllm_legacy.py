@@ -61,26 +61,30 @@ def _git(repo_root: Path, *args: str) -> str | None:
     return proc.stdout.strip()
 
 
+def _distribution_version() -> str | None:
+    try:
+        from importlib.metadata import version as dist_version
+
+        return dist_version("vllm")
+    except Exception:
+        return None
+
+
 def _fingerprint(parser_cls: type, vllm_module: Any) -> dict[str, Any]:
     package_file = Path(vllm_module.__file__).resolve()
     repo_root = package_file.parent.parent
     commit = _git(repo_root, "rev-parse", "HEAD")
     tracked_changes = _git(repo_root, "status", "--porcelain", "--untracked-files=no")
     remote = _git(repo_root, "config", "--get", "remote.origin.url")
-    version = getattr(vllm_module, "__version__", None)
-    if version is None:
-        try:
-            from importlib.metadata import version as dist_version
-
-            version = dist_version("vllm")
-        except Exception:
-            version = None
+    module_version = getattr(vllm_module, "__version__", None)
+    distribution_version = _distribution_version()
     return {
         "python": platform.python_version(),
         "python_implementation": platform.python_implementation(),
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "vllm_version": version,
+        "vllm_version": module_version or distribution_version,
+        "vllm_distribution_version": distribution_version,
         "vllm_commit": commit,
         "vllm_worktree_dirty": (
             bool(tracked_changes) if tracked_changes is not None else None

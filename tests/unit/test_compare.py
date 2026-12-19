@@ -68,7 +68,7 @@ def test_published_failure_is_a_malformed_arguments_mismatch() -> None:
     assert finding["step"] == 4
     assert finding["details"]["arguments"] == '{"page": 1'
     assert finding["details"]["reason"] == "syntax"
-    assert "page" not in [c for c in codes(result) if c == "SCHEMA_MISMATCH"]
+    assert "SCHEMA_MISMATCH" not in codes(result)
 
 
 def test_passing_control_with_closing_brace_and_integer_passes() -> None:
@@ -182,7 +182,30 @@ def test_missing_call_is_reported() -> None:
     assert result["findings"][0]["index"] == 1
     assert result["findings"][0]["step"] is None
     assert result["checks"]["tool_count"]["status"] == "fail"
+    assert result["checks"]["names"]["status"] == "skipped"
+    assert result["checks"]["expected_values"]["status"] == "skipped"
+    assert "missing" in result["checks"]["names"]["detail"]
     assert len(result["calls"]) == 1
+
+
+def test_no_expected_calls_with_emitted_call_does_not_report_names_pass() -> None:
+    trace = trace_from_dict(
+        make_trace_dict(
+            [
+                {"step": 2, "index": 0, "name": "read_pdf"},
+                {"step": 3, "index": 0, "arguments": '{"page": 1}'},
+            ],
+            expected=[],
+        )
+    )
+
+    result = inspect_trace(trace)
+
+    assert "UNEXPECTED_CALL" in codes(result)
+    assert result["checks"]["tool_count"]["status"] == "fail"
+    assert result["checks"]["names"]["status"] == "skipped"
+    assert result["checks"]["expected_values"]["status"] == "skipped"
+    assert "expected no calls" in result["checks"]["tool_count"]["detail"]
 
 
 def test_unexpected_call_is_reported() -> None:
@@ -204,7 +227,7 @@ def test_unexpected_call_is_reported() -> None:
     assert extra["index"] == 1
 
 
-def test_name_mismatch_is_independent_of_arguments() -> None:
+def test_emitted_undeclared_tool_reports_name_mismatch_and_unknown_tool() -> None:
     trace = trace_from_dict(
         make_trace_dict(
             [
@@ -217,11 +240,75 @@ def test_name_mismatch_is_independent_of_arguments() -> None:
     result = inspect_trace(trace)
 
     assert result["status"] == "fail"
-    assert codes(result) == ["NAME_MISMATCH"]
+    assert codes(result) == ["NAME_MISMATCH", "UNKNOWN_TOOL"]
     assert result["checks"]["names"]["status"] == "fail"
     assert result["checks"]["json"]["status"] == "pass"
-    assert result["checks"]["schema"]["status"] == "pass"
+    assert result["checks"]["schema"]["status"] == "fail"
     assert result["checks"]["expected_values"]["status"] == "pass"
+    assert result["calls"][0]["schema"]["tool"] == "read_pdfx"
+    assert result["findings"][1]["details"]["tool"] == "read_pdfx"
+
+
+def test_schema_is_selected_by_emitted_name_not_expected_name() -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_pdf",
+                "parameters": {"type": "object", "properties": {"page": {"type": "integer"}}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            },
+        },
+    ]
+    trace = trace_from_dict(
+        make_trace_dict(
+            [
+                {"step": 2, "index": 0, "name": "search"},
+                {"step": 3, "index": 0, "arguments": '{"page": 1}'},
+            ],
+            tools=tools,
+            expected=[{"index": 0, "name": "read_pdf", "arguments": {"page": 1}}],
+        )
+    )
+
+    result = inspect_trace(trace)
+
+    assert codes(result) == ["NAME_MISMATCH", "SCHEMA_MISMATCH"]
+    call = result["calls"][0]
+    assert call["schema"]["tool"] == "search"
+    assert call["schema"]["errors"][0]["validator"] == "required"
+    assert call["checks"]["expected_values"] == "pass"
+
+
+def test_missing_name_skips_schema_selection_but_still_checks_json() -> None:
+    trace = trace_from_dict(
+        make_trace_dict(
+            [
+                {"step": 2, "index": 0, "arguments": '{"page": 1}'},
+            ]
+        )
+    )
+
+    result = inspect_trace(trace)
+
+    assert codes(result) == ["NAME_MISMATCH"]
+    call = result["calls"][0]
+    assert call["checks"]["name"] == "fail"
+    assert call["checks"]["json"] == "pass"
+    assert call["checks"]["schema"] == "skipped"
+    assert call["schema"]["tool"] is None
+    assert "no usable tool name" in call["schema"]["reason"]
+    assert result["checks"]["schema"]["status"] == "skipped"
 
 
 def test_expected_value_mismatch_with_valid_schema() -> None:
