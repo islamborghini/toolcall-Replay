@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source": "https://github.com/vllm-project/vllm/issues/45256",
+  "kind": "parser_fixture",
+  "engine": {"name": "vllm", "reported_version": "0.22.1", "parser": "qwen3_coder"},
+  "tokenizer": {"kind": "stub", "vocab": {"<tool_call>": 248058, "</tool_call>": 248059}},
+  "request": {
+    "model": "dummy",
+    "messages": [],
+    "tool_choice": "auto",
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "read_pdf",
+        "parameters": {"type": "object", "properties": {"page": {"type": "integer"}}}
+      }
+    }]
+  },
+  "chunks": [
+    {"text": "\n\n<tool_call>", "ids": [271, 248058]},
+    {"text": "\n<function=read_pdf>\n<", "ids": [198, 27, 1628, 86779, 38623, 29, 198, 27]},
+    {"text": "parameter=page>\n1\n</", "ids": [15704, 28, 2799, 29, 198, 16, 198, 510]},
+    {"text": "parameter>\n</function>\n</tool_call>", "ids": [15704, 29, 198, 510, 1628, 29, 198, 248059]},
+    {"text": "", "ids": [248046], "finished": true}
+  ],
+  "observed": [
+    {"step": 2, "index": 0, "name": "read_pdf", "arguments": ""},
+    {"step": 3, "index": 0, "arguments": "{"},
+    {"step": 4, "index": 0, "arguments": "\"page\": 1"}
+  ],
+  "expected": [{"index": 0, "name": "read_pdf", "arguments": {"page": 1}}]
+}

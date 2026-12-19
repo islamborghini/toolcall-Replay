@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "source": "synthetic control for interleaved calls, split names, escaped quotes and Unicode",
+  "kind": "synthetic",
+  "engine": {
+    "name": "vllm",
+    "reported_version": "synthetic",
+    "parser": "qwen3_coder"
+  },
+  "tokenizer": {
+    "kind": "stub",
+    "vocab": {
+      "<tool_call>": 248058,
+      "</tool_call>": 248059
+    }
+  },
+  "request": {
+    "model": "dummy",
+    "messages": [],
+    "tool_choice": "auto",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_pdf",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "integer"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "page"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "chunks": [
+    {
+      "text": "s1",
+      "ids": [
+        101
+      ]
+    },
+    {
+      "text": "s2",
+      "ids": [
+        102
+      ]
+    },
+    {
+      "text": "s3",
+      "ids": [
+        103
+      ]
+    },
+    {
+      "text": "s4",
+      "ids": [
+        104
+      ]
+    },
+    {
+      "text": "",
+      "ids": [
+        105
+      ],
+      "finished": true
+    }
+  ],
+  "observed": [
+    {
+      "step": 1,
+      "index": 0,
+      "name": "read_"
+    },
+    {
+      "step": 1,
+      "index": 1,
+      "name": "sea"
+    },
+    {
+      "step": 2,
+      "index": 0,
+      "arguments": "{\"page\": 2, \"note\": \"café ☕ \\\"quo"
+    },
+    {
+      "step": 2,
+      "index": 1,
+      "name": "rch"
+    },
+    {
+      "step": 3,
+      "index": 1,
+      "arguments": "{\"query\": \"naïve \\\"tools\\\"\", \"limit\": 3}"
+    },
+    {
+      "step": 4,
+      "index": 0,
+      "arguments": "ted\\\"\"}"
+    },
+    {
+      "step": 5,
+      "index": 0,
+      "arguments": ""
+    },
+    {
+      "step": 5,
+      "index": 1,
+      "arguments": ""
+    }
+  ],
+  "expected": [
+    {
+      "index": 0,
+      "name": "read_pdf",
+      "arguments": {
+        "page": 2,
+        "note": "café ☕ \"quoted\""
+      }
+    },
+    {
+      "index": 1,
+      "name": "search",
+      "arguments": {
+        "query": "naïve \"tools\"",
+        "limit": 3
+      }
+    }
+  ]
+}
