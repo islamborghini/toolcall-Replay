@@ -175,21 +175,103 @@ def _validate_worker_result(
     return result
 
 
-def run_worker(
+def _validate_event_list(
+    events: list[Any],
+    *,
+    context: str,
+    proc_stderr: str,
+    returncode: int | None,
+    parsed: dict[str, Any],
+) -> list[dict[str, Any]]:
+    validated_events: list[dict[str, Any]] = []
+    for position, event in enumerate(events):
+        try:
+            validated = DeltaEvent.model_validate(event)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            location = ".".join(str(part) for part in first.get("loc", ())) or "<event>"
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"{context} event {position} is invalid: {location}: {first.get('msg')}",
+                returncode=returncode,
+                stderr=proc_stderr,
+                result=parsed,
+            ) from None
+        validated_events.append(validated.model_dump(exclude_none=True))
+    return validated_events
+
+
+def _validate_worker_result(
+    parsed: dict[str, Any], proc_stderr: str, *, returncode: int | None = None
+) -> dict[str, Any]:
+    if not isinstance(parsed.get("events"), list):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result is missing an 'events' list",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
+    if parsed.get("ok") is not True:
+        error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+        stage = str(error.get("stage", "unknown"))
+        code = (
+            "PARSER_EXCEPTION"
+            if stage in PARSER_FAILURE_STAGES
+            else "ADAPTER_ERROR"
+        )
+        detail = (
+            f"{error.get('type', 'Error')}: {error.get('message', 'unknown error')}"
+        )
+        raise WorkerError(
+            code,
+            f"worker failed at {stage}: {detail}",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
+
+    validated_events = _validate_event_list(
+        parsed["events"],
+        context="worker",
+        proc_stderr=proc_stderr,
+        returncode=returncode,
+        parsed=parsed,
+    )
+
+    if "content_events" in parsed and not isinstance(parsed["content_events"], list):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result 'content_events' must be a list",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
+
+    finish_status = parsed.get("finish_status")
+    if not isinstance(finish_status, str) or finish_status not in FINISH_STATUSES:
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result is missing a valid finish_status "
+            f"(expected one of {list(FINISH_STATUSES)}, got {finish_status!r})",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
+
+    result = dict(parsed)
+    result["events"] = validated_events
+    return result
+
+
+def _execute_worker(
     payload: dict[str, Any],
     *,
     python: str | Path,
     adapter: str | Path,
-    timeout: float = 120.0,
-) -> dict[str, Any]:
-    """Run one worker process against an input-only payload.
-
-    The worker is a Python executable plus an adapter script; it reads JSON on
-    stdin and writes one JSON result on stdout. Library diagnostics go to
-    stderr and are only surfaced when the worker fails. A worker that reports
-    ``ok: false`` raises ``PARSER_EXCEPTION`` (parser boundary failure) or
-    ``ADAPTER_ERROR`` (setup/adapter failure).
-    """
+    timeout: float,
+) -> tuple[dict[str, Any], str, int]:
+    """Run one worker process and return (parsed JSON object, stderr tail, rc)."""
 
     if (
         isinstance(timeout, bool)
@@ -292,6 +374,210 @@ def run_worker(
             returncode=proc.returncode,
             stderr=_tail(proc.stderr),
         )
-    return _validate_worker_result(
-        parsed, _tail(proc.stderr), returncode=proc.returncode
+    return parsed, _tail(proc.stderr), proc.returncode
+
+
+def run_worker(
+    payload: dict[str, Any],
+    *,
+    python: str | Path,
+    adapter: str | Path,
+    timeout: float = 120.0,
+) -> dict[str, Any]:
+    """Run one worker process against an input-only payload.
+
+    The worker is a Python executable plus an adapter script; it reads JSON on
+    stdin and writes one JSON result on stdout. Library diagnostics go to
+    stderr and are only surfaced when the worker fails. A worker that reports
+    ``ok: false`` raises ``PARSER_EXCEPTION`` (parser boundary failure) or
+    ``ADAPTER_ERROR`` (setup/adapter failure).
+    """
+
+    parsed, stderr, returncode = _execute_worker(
+        payload, python=python, adapter=adapter, timeout=timeout
     )
+    return _validate_worker_result(parsed, stderr, returncode=returncode)
+
+
+def run_trials(
+    base_payload: dict[str, Any],
+    trials: list[dict[str, Any]],
+    *,
+    python: str | Path,
+    adapter: str | Path,
+    timeout: float = 300.0,
+) -> dict[str, Any]:
+    """Run several schedules in one worker process.
+
+    Each trial is ``{"trial_id": str, "chunks": [...]}``. The adapter must
+    create fresh parser and request state per trial. Adapter-level failures
+    raise ``WorkerError``; per-trial parser exceptions are returned as trial
+    results with ``ok: false`` so a sweep can continue.
+    """
+
+    if not isinstance(trials, list) or not trials:
+        raise WorkerError("INVALID_ARGUMENT", "run_trials requires a non-empty trials list")
+    batch_payload = {
+        key: value for key, value in base_payload.items() if key != "chunks"
+    }
+    batch_payload["trials"] = trials
+    parsed, stderr, returncode = _execute_worker(
+        batch_payload, python=python, adapter=adapter, timeout=timeout
+    )
+    if parsed.get("ok") is not True:
+        error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+        stage = str(error.get("stage", "unknown"))
+        code = (
+            "PARSER_EXCEPTION"
+            if stage in PARSER_FAILURE_STAGES
+            else "ADAPTER_ERROR"
+        )
+        detail = f"{error.get('type', 'Error')}: {error.get('message', 'unknown error')}"
+        raise WorkerError(
+            code,
+            f"worker failed at {stage}: {detail}",
+            returncode=returncode,
+            stderr=stderr,
+            result=parsed,
+        )
+    raw_trials = parsed.get("trials")
+    if not isinstance(raw_trials, list):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result is missing a 'trials' list",
+            returncode=returncode,
+            stderr=stderr,
+            result=parsed,
+        )
+    if len(raw_trials) != len(trials):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            f"worker returned {len(raw_trials)} trial result(s) for "
+            f"{len(trials)} requested trial(s)",
+            returncode=returncode,
+            stderr=stderr,
+            result=parsed,
+        )
+
+    validated_trials: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for position, (requested, raw) in enumerate(zip(trials, raw_trials)):
+        if not isinstance(raw, dict):
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker trial {position} result is not an object",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        trial_id = raw.get("trial_id")
+        if not isinstance(trial_id, str) or trial_id != requested.get("trial_id"):
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker trial {position} has unexpected trial_id {trial_id!r}",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        if trial_id in seen_ids:
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker returned duplicate trial_id {trial_id!r}",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        seen_ids.add(trial_id)
+        events = raw.get("events")
+        if not isinstance(events, list):
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker trial {position} is missing an 'events' list",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        content_events = raw.get("content_events", [])
+        if not isinstance(content_events, list):
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker trial {position} 'content_events' must be a list",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        reasoning_events = raw.get("reasoning_events", [])
+        if not isinstance(reasoning_events, list):
+            raise WorkerError(
+                "ADAPTER_PROTOCOL_ERROR",
+                f"worker trial {position} 'reasoning_events' must be a list",
+                returncode=returncode,
+                stderr=stderr,
+                result=parsed,
+            )
+        if raw.get("ok") is True:
+            validated_events = _validate_event_list(
+                events,
+                context=f"worker trial {position}",
+                proc_stderr=stderr,
+                returncode=returncode,
+                parsed=parsed,
+            )
+            finish_status = raw.get("finish_status")
+            if not isinstance(finish_status, str) or finish_status not in FINISH_STATUSES:
+                raise WorkerError(
+                    "ADAPTER_PROTOCOL_ERROR",
+                    f"worker trial {position} is missing a valid finish_status "
+                    f"(got {finish_status!r})",
+                    returncode=returncode,
+                    stderr=stderr,
+                    result=parsed,
+                )
+            validated_trials.append(
+                {
+                    "trial_id": trial_id,
+                    "ok": True,
+                    "events": validated_events,
+                    "content_events": content_events,
+                    "reasoning_events": reasoning_events,
+                    "finish_status": finish_status,
+                    "error": None,
+                }
+            )
+        else:
+            error = raw.get("error")
+            if not isinstance(error, dict):
+                error = {
+                    "type": "UnknownError",
+                    "message": "worker trial failed without error details",
+                }
+            safe_events = (
+                list(events)
+                if all(isinstance(event, Mapping) for event in events)
+                else []
+            )
+            validated_trials.append(
+                {
+                    "trial_id": trial_id,
+                    "ok": False,
+                    "events": safe_events,
+                    "content_events": content_events,
+                    "reasoning_events": reasoning_events,
+                    "finish_status": (
+                        raw.get("finish_status")
+                        if isinstance(raw.get("finish_status"), str)
+                        else "error"
+                    ),
+                    "error": error,
+                }
+            )
+
+    return {
+        "ok": True,
+        "adapter": parsed.get("adapter"),
+        "interface": parsed.get("interface"),
+        "parser": parsed.get("parser"),
+        "fingerprint": parsed.get("fingerprint"),
+        "trials": validated_trials,
+        "error": None,
+    }

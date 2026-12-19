@@ -260,6 +260,133 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
+def _run_batch_trial(
+    trial: dict[str, Any],
+    *,
+    request_data: dict[str, Any],
+    tokenizer: _StubTokenizer,
+    parser_cls: type,
+    request_cls: Any,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "trial_id": trial.get("trial_id"),
+        "ok": True,
+        "events": [],
+        "content_events": [],
+        "finish_status": "incomplete",
+        "error": None,
+    }
+    chunks = trial.get("chunks") or []
+    try:
+        request = request_cls.model_validate(request_data)
+        parser = parser_cls(tokenizer=tokenizer, tools=request.tools)
+    except Exception as exc:
+        result.update(
+            {
+                "ok": False,
+                "finish_status": "error",
+                "error": {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    "stage": "setup",
+                },
+            }
+        )
+        return result
+
+    previous_text = ""
+    previous_ids: list[int] = []
+    for step, chunk in enumerate(chunks, start=1):
+        delta_text = chunk["text"]
+        delta_ids = list(chunk["ids"])
+        current_text = previous_text + delta_text
+        current_ids = previous_ids + delta_ids
+        try:
+            output = parser.extract_tool_calls_streaming(
+                previous_text,
+                current_text,
+                delta_text,
+                previous_ids,
+                current_ids,
+                delta_ids,
+                request,
+            )
+        except Exception as exc:
+            result.update(
+                {
+                    "ok": False,
+                    "finish_status": "error",
+                    "error": {
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                        "stage": INTERFACE,
+                        "step": step,
+                    },
+                }
+            )
+            return result
+        previous_text = current_text
+        previous_ids = current_ids
+        if output is None:
+            continue
+        content = getattr(output, "content", None)
+        if content is not None:
+            result["content_events"].append({"step": step, "text": content})
+        for tool_call in getattr(output, "tool_calls", None) or []:
+            _emit_tool_call_event(step, tool_call, result["events"])
+    if chunks and chunks[-1].get("finished") is True:
+        result["finish_status"] = "completed"
+    return result
+
+
+def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
+    import vllm
+    from vllm.entrypoints.openai.chat_completion.protocol import (
+        ChatCompletionRequest,
+    )
+    from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser
+
+    parser_name = (payload.get("engine") or {}).get("parser", PARSER_NAME)
+    base: dict[str, Any] = {
+        "ok": True,
+        "adapter": ADAPTER_NAME,
+        "interface": INTERFACE,
+        "parser": parser_name,
+        "fingerprint": None,
+        "trials": [],
+        "error": None,
+    }
+    if parser_name != PARSER_NAME:
+        base.update(
+            {
+                "ok": False,
+                "error": {
+                    "type": "UnsupportedParser",
+                    "message": (
+                        f"{ADAPTER_NAME} only supports parser {PARSER_NAME!r}, "
+                        f"got {parser_name!r}"
+                    ),
+                    "stage": "setup",
+                },
+            }
+        )
+        return base
+    tokenizer = _StubTokenizer((payload.get("tokenizer") or {}).get("vocab") or {})
+    base["fingerprint"] = _fingerprint(Qwen3CoderToolParser, vllm)
+    request_data = payload["request"]
+    for trial in payload.get("trials") or []:
+        base["trials"].append(
+            _run_batch_trial(
+                trial,
+                request_data=request_data,
+                tokenizer=tokenizer,
+                parser_cls=Qwen3CoderToolParser,
+                request_cls=ChatCompletionRequest,
+            )
+        )
+    return base
+
+
 def main() -> int:
     real_stdout = sys.stdout
     sys.stdout = sys.stderr  # keep stdout protocol-pure even if a library prints
@@ -312,6 +439,8 @@ def main() -> int:
             code=2,
         )
     try:
+        if isinstance(payload.get("trials"), list):
+            return emit(run_batch(payload))
         return emit(run(payload))
     except Exception as exc:
         import traceback

@@ -19,6 +19,7 @@ from .compare import (
     inspect_trace,
     trace_meta,
 )
+from .schedules import search_boundary_pair
 from .runner import (
     MAX_TIMEOUT_SECONDS,
     WorkerError,
@@ -42,6 +43,16 @@ def _positive_seconds(value: str) -> float:
             f"{MAX_TIMEOUT_SECONDS:g}"
         )
     return seconds
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer value: {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("value must be a positive integer")
+    return number
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -146,6 +157,56 @@ def _build_parser() -> argparse.ArgumentParser:
         help="directory to save raw left.json, right.json and comparison.json",
     )
     compare_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit exactly one JSON result on stdout",
+    )
+
+    isolate_parser = subparsers.add_parser(
+        "isolate",
+        help="find a passing and failing grouping of the same tokens",
+        description=(
+            "Replay the recorded schedule, then search verified regroupings of "
+            "the same token IDs and text for a stable passing control against "
+            "the reproduced failing grouping. Reports an inconclusive search "
+            "when the failure is not reproduced or no passing pair is found."
+        ),
+    )
+    isolate_parser.add_argument("trace", help="path to a v1 trace JSON file")
+    isolate_parser.add_argument(
+        "--python", required=True, help="Python executable of the parser environment"
+    )
+    isolate_parser.add_argument(
+        "--adapter", required=True, help="path to the adapter worker script"
+    )
+    isolate_parser.add_argument(
+        "--budget",
+        type=_positive_int,
+        default=96,
+        help="maximum number of schedules to try, including the recorded one (default: 96)",
+    )
+    isolate_parser.add_argument(
+        "--seed", type=int, default=0, help="seed for irregular groupings (default: 0)"
+    )
+    isolate_parser.add_argument(
+        "--stability-runs",
+        type=_positive_int,
+        default=3,
+        help="fresh-state re-runs of the pair before calling it stable (default: 3)",
+    )
+    isolate_parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=300.0,
+        help="worker timeout in seconds per process (default: 300)",
+    )
+    isolate_parser.add_argument(
+        "--cache", help="optional JSON file caching trial results by input, adapter and schedule"
+    )
+    isolate_parser.add_argument(
+        "--save", help="optional path to save the full JSON result"
+    )
+    isolate_parser.add_argument(
         "--json",
         action="store_true",
         help="emit exactly one JSON result on stdout",
@@ -894,6 +955,192 @@ def _run_compare(args: argparse.Namespace) -> int:
     return int(result["exit_code"])
 
 
+def format_isolate_human(result: Mapping[str, Any]) -> str:
+    baseline = result.get("baseline") or {}
+    pair = result.get("pair")
+    lines: list[str] = [
+        f"Isolate: {result.get('trace', {}).get('path') or result.get('trace', {}).get('source') or '<trace>'}",
+        f"Status: {result['status']}",
+        f"Trials: {result.get('trials_run', 0)} run "
+        f"(budget {result.get('trial_budget')}, seed {result.get('seed')}, "
+        f"cache hits {result.get('cache_hits', 0)})",
+    ]
+    if baseline:
+        args = None
+        if baseline.get("calls"):
+            args = baseline["calls"][0].get("arguments")
+        lines.append(
+            f"Baseline (recorded): outcome={baseline.get('outcome')} "
+            f"status={baseline.get('status')} findings={baseline.get('findings')}"
+        )
+        lines.append(f"  arguments (raw): {args}")
+        lines.append(
+            "  events: "
+            + (
+                "; ".join(_format_event_human(e) for e in baseline.get("events", []))
+                or "none"
+            )
+        )
+    alignment = result.get("alignment") or {}
+    if alignment:
+        lines.append(
+            f"Token alignment: verified={alignment.get('verified')} "
+            f"pieces={alignment.get('piece_count')} "
+            f"splittable_chunks={alignment.get('splittable_chunks')}"
+        )
+    if isinstance(pair, Mapping):
+        lines.append("")
+        lines.append(
+            f"Changed offsets: added={pair.get('added_offsets')} "
+            f"removed={pair.get('removed_offsets')} "
+            f"(distance {pair.get('distance')})"
+        )
+        lines.append(
+            f"Inputs identical: {pair.get('identical_inputs')} "
+            f"(token_ids={pair.get('identical_token_ids')}, "
+            f"text={pair.get('identical_text')}, "
+            f"request={pair.get('identical_request')})"
+        )
+        for role in ("failing", "passing"):
+            entry = pair.get(role) or {}
+            lines.append(
+                f"{role.capitalize()}: {entry.get('label')} | steps={entry.get('steps')} "
+                f"boundaries={entry.get('boundaries')}"
+            )
+            for event in entry.get("events", []):
+                lines.append("  " + _format_event_human(event))
+            lines.append(f"  final arguments: {pair.get(f'{role}_arguments')}")
+            lines.append(f"  findings: {entry.get('findings')}")
+        stability = pair.get("stability") or {}
+        observations = stability.get("observations") or []
+        matched = sum(
+            1
+            for obs in observations
+            if obs.get("failing_matches") and obs.get("passing_matches")
+        )
+        lines.append(
+            f"Stability: {matched}/{stability.get('runs')} fresh-state runs match "
+            f"-> {'STABLE' if pair.get('stable') else 'NOT STABLE'}"
+        )
+    error = result.get("error")
+    lines.append("")
+    if result["status"] == "found":
+        lines.append("Result: FOUND — stable passing/failing pair (exit 0)")
+    else:
+        lines.append(
+            f"Result: {result['status'].upper()} — no stable pair established (exit 2)"
+        )
+        if error:
+            lines.append(f"  {error.get('code')}: {error.get('message')}")
+    return "\n".join(lines)
+
+
+def _run_isolate(args: argparse.Namespace) -> int:
+    path = str(args.trace)
+    try:
+        trace = load_trace(path)
+    except TraceError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            result = error_result(exc.to_dict(), path=path, command="isolate")
+            _write_json(result)
+        return 2
+
+    try:
+        result = search_boundary_pair(
+            trace,
+            python=args.python,
+            adapter=args.adapter,
+            budget=args.budget,
+            seed=args.seed,
+            timeout=args.timeout,
+            stability_runs=args.stability_runs,
+            cache_path=args.cache,
+            path=path,
+        )
+    except WorkerError as exc:
+        details: dict[str, Any] = {}
+        if exc.returncode is not None:
+            details["returncode"] = exc.returncode
+        if exc.stderr:
+            details["stderr_tail"] = exc.stderr
+        if isinstance(exc.result, dict) and isinstance(exc.result.get("error"), dict):
+            details["worker_error"] = exc.result["error"]
+        error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+        if details:
+            error["details"] = details
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            failed = error_result(
+                error,
+                path=path,
+                command="isolate",
+                status="error",
+                exit_code=2,
+                evidence="none",
+                trace=trace_meta(trace, path, complete=trace.is_complete),
+            )
+            failed.update(
+                {
+                    "baseline": None,
+                    "pair": None,
+                    "trials": [],
+                    "trial_budget": args.budget,
+                    "seed": args.seed,
+                }
+            )
+            _write_json(failed)
+        return 2
+    except Exception as exc:
+        error = {
+            "code": "EVALUATION_ERROR",
+            "message": f"search failed: {type(exc).__name__}: {exc}",
+        }
+        sys.stderr.write(f"{PROG}: {error['code']}: {error['message']}\n")
+        if args.json:
+            failed = error_result(
+                error,
+                path=path,
+                command="isolate",
+                status="error",
+                exit_code=2,
+                trace=trace_meta(trace, path, complete=trace.is_complete),
+            )
+            failed.update(
+                {
+                    "baseline": None,
+                    "pair": None,
+                    "trials": [],
+                    "trial_budget": args.budget,
+                    "seed": args.seed,
+                }
+            )
+            _write_json(failed)
+        return 2
+
+    if args.save:
+        save_path = Path(args.save)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        result["saved"] = str(args.save)
+        save_path.write_text(
+            json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+    if args.json:
+        _write_json(result)
+    else:
+        _write_stdout(format_isolate_human(result) + "\n")
+
+    if result["status"] in ("inconclusive", "invalid", "error"):
+        error = result.get("error") or {}
+        sys.stderr.write(
+            f"{PROG}: {error.get('code', 'ERROR')}: "
+            f"{error.get('message', 'search incomplete')}\n"
+        )
+    return int(result["exit_code"])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -903,6 +1150,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_replay(args)
     if args.command == "compare":
         return _run_compare(args)
+    if args.command == "isolate":
+        return _run_isolate(args)
     parser.print_usage(sys.stderr)
     return 2
 
