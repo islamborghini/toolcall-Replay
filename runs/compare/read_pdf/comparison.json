@@ -1,0 +1,660 @@
+{
+  "schema_version": 1,
+  "tool": "toolcall-replay",
+  "command": "compare",
+  "left": {
+    "name": "vllm-0.22.1",
+    "trace": {
+      "path": "fixtures/qwen3/read_pdf.json",
+      "kind": "parser_fixture",
+      "source": "https://github.com/vllm-project/vllm/issues/45256",
+      "engine": {
+        "name": "vllm",
+        "reported_version": "0.22.1",
+        "parser": "qwen3_coder"
+      },
+      "steps": 5,
+      "complete": true
+    },
+    "replay": {
+      "adapter": "vllm_legacy",
+      "interface": "extract_tool_calls_streaming",
+      "parser": "qwen3_coder",
+      "finish_status": "completed",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.22.1",
+        "vllm_distribution_version": "0.22.1+cpu",
+        "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": "https://github.com/vllm-project/vllm.git",
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser",
+        "import_command": "from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser",
+        "adapter": "vllm_legacy",
+        "adapter_interface": "ToolParser.extract_tool_calls_streaming"
+      },
+      "events": [
+        {
+          "step": 2,
+          "index": 0,
+          "id": "call_9cbb310c7b9242a0a41041d8",
+          "name": "read_pdf",
+          "arguments": ""
+        },
+        {
+          "step": 3,
+          "index": 0,
+          "arguments": "{"
+        },
+        {
+          "step": 4,
+          "index": 0,
+          "arguments": "\"page\": 1"
+        }
+      ],
+      "content_events": [
+        {
+          "step": 1,
+          "text": "\n\n"
+        },
+        {
+          "step": 5,
+          "text": ""
+        }
+      ],
+      "recorded_observation_match": true,
+      "invocation": {
+        "python": ".venv-legacy/bin/python",
+        "adapter": "adapters/vllm_legacy.py",
+        "timeout": 120.0
+      }
+    },
+    "result": {
+      "schema_version": 1,
+      "tool": "toolcall-replay",
+      "command": "replay",
+      "trace": {
+        "path": "fixtures/qwen3/read_pdf.json",
+        "kind": "parser_fixture",
+        "source": "https://github.com/vllm-project/vllm/issues/45256",
+        "engine": {
+          "name": "vllm",
+          "reported_version": "0.22.1",
+          "parser": "qwen3_coder"
+        },
+        "steps": 5,
+        "complete": true
+      },
+      "evidence": "replayed",
+      "status": "fail",
+      "exit_code": 1,
+      "checks": {
+        "completion": {
+          "status": "pass",
+          "detail": "5 steps; final chunk is marked finished; replay finish_status='completed'"
+        },
+        "tool_count": {
+          "status": "pass",
+          "detail": "1 call(s) emitted in index order"
+        },
+        "names": {
+          "status": "pass",
+          "detail": "emitted call names match expectations"
+        },
+        "json": {
+          "status": "fail",
+          "detail": "one or more argument strings are not valid JSON objects"
+        },
+        "schema": {
+          "status": "skipped",
+          "detail": "schema check was not evaluated"
+        },
+        "expected_values": {
+          "status": "skipped",
+          "detail": "expected values were not evaluated"
+        }
+      },
+      "calls": [
+        {
+          "index": 0,
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1",
+          "name_fragments": [
+            {
+              "step": 2,
+              "text": "read_pdf"
+            }
+          ],
+          "argument_fragments": [
+            {
+              "step": 2,
+              "text": ""
+            },
+            {
+              "step": 3,
+              "text": "{"
+            },
+            {
+              "step": 4,
+              "text": "\"page\": 1"
+            }
+          ],
+          "expected": {
+            "index": 0,
+            "name": "read_pdf",
+            "arguments": {
+              "page": 1
+            }
+          },
+          "checks": {
+            "name": "pass",
+            "json": "fail",
+            "schema": "skipped",
+            "expected_values": "skipped"
+          },
+          "json": {
+            "valid": false,
+            "parsed": false,
+            "value": null,
+            "error": "Expecting ',' delimiter",
+            "reason": "syntax",
+            "position": 10,
+            "line": 1,
+            "column": 11,
+            "hint": "unexpected end of JSON input (possibly a missing closing brace or bracket)"
+          },
+          "schema": {
+            "status": "skipped",
+            "tool": "read_pdf",
+            "errors": [],
+            "reason": "arguments are not a valid JSON object"
+          },
+          "expected_values": {
+            "status": "skipped",
+            "diffs": [],
+            "reason": "arguments are not a valid JSON object"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "code": "INVALID_ARGUMENT_JSON",
+          "severity": "error",
+          "index": 0,
+          "step": 4,
+          "message": "call 0: arguments are not valid JSON: Expecting ',' delimiter",
+          "details": {
+            "arguments": "{\"page\": 1",
+            "reason": "syntax",
+            "error": "Expecting ',' delimiter",
+            "position": 10,
+            "line": 1,
+            "column": 11,
+            "hint": "unexpected end of JSON input (possibly a missing closing brace or bracket)"
+          }
+        }
+      ],
+      "error": null
+    }
+  },
+  "right": {
+    "name": "vllm-current",
+    "trace": {
+      "path": "fixtures/qwen3/read_pdf.json",
+      "kind": "parser_fixture",
+      "source": "https://github.com/vllm-project/vllm/issues/45256",
+      "engine": {
+        "name": "vllm",
+        "reported_version": "0.22.1",
+        "parser": "qwen3_coder"
+      },
+      "steps": 5,
+      "complete": true
+    },
+    "replay": {
+      "adapter": "vllm_current",
+      "interface": "parse_delta",
+      "parser": "qwen3_coder",
+      "finish_status": "completed",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.1.dev653+ga8f6a7ada",
+        "vllm_distribution_version": "0.1.dev653+ga8f6a7ada.cpu",
+        "vllm_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": null,
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.parser.parser_manager.ParserManager._compose_parser.<locals>._Parser",
+        "import_command": "from vllm.parser.parser_manager import ParserManager; ParserManager.get_parser(tool_parser_name='qwen3_coder', enable_auto_tools=True, tokenizer=tokenizer)",
+        "adapter": "vllm_current",
+        "adapter_interface": "Parser.parse_delta"
+      },
+      "events": [
+        {
+          "step": 2,
+          "index": 0,
+          "id": "chatcmpl-tool-b85a3d5691744fe9",
+          "name": "read_pdf"
+        },
+        {
+          "step": 3,
+          "index": 0,
+          "arguments": "{\"page\": "
+        },
+        {
+          "step": 4,
+          "index": 0,
+          "arguments": "1}"
+        }
+      ],
+      "content_events": [],
+      "recorded_observation_match": false,
+      "invocation": {
+        "python": ".venv-current/bin/python",
+        "adapter": "adapters/vllm_current.py",
+        "timeout": 120.0
+      }
+    },
+    "result": {
+      "schema_version": 1,
+      "tool": "toolcall-replay",
+      "command": "replay",
+      "trace": {
+        "path": "fixtures/qwen3/read_pdf.json",
+        "kind": "parser_fixture",
+        "source": "https://github.com/vllm-project/vllm/issues/45256",
+        "engine": {
+          "name": "vllm",
+          "reported_version": "0.22.1",
+          "parser": "qwen3_coder"
+        },
+        "steps": 5,
+        "complete": true
+      },
+      "evidence": "replayed",
+      "status": "pass",
+      "exit_code": 0,
+      "checks": {
+        "completion": {
+          "status": "pass",
+          "detail": "5 steps; final chunk is marked finished; replay finish_status='completed'"
+        },
+        "tool_count": {
+          "status": "pass",
+          "detail": "1 call(s) emitted in index order"
+        },
+        "names": {
+          "status": "pass",
+          "detail": "emitted call names match expectations"
+        },
+        "json": {
+          "status": "pass",
+          "detail": "all assembled arguments are valid JSON objects"
+        },
+        "schema": {
+          "status": "pass",
+          "detail": "all calls match their tool schemas"
+        },
+        "expected_values": {
+          "status": "pass",
+          "detail": "all decoded arguments match expected values"
+        }
+      },
+      "calls": [
+        {
+          "index": 0,
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1}",
+          "name_fragments": [
+            {
+              "step": 2,
+              "text": "read_pdf"
+            }
+          ],
+          "argument_fragments": [
+            {
+              "step": 3,
+              "text": "{\"page\": "
+            },
+            {
+              "step": 4,
+              "text": "1}"
+            }
+          ],
+          "expected": {
+            "index": 0,
+            "name": "read_pdf",
+            "arguments": {
+              "page": 1
+            }
+          },
+          "checks": {
+            "name": "pass",
+            "json": "pass",
+            "schema": "pass",
+            "expected_values": "pass"
+          },
+          "json": {
+            "valid": true,
+            "parsed": true,
+            "value": {
+              "page": 1
+            },
+            "error": null,
+            "reason": null,
+            "position": null,
+            "line": null,
+            "column": null,
+            "hint": null
+          },
+          "schema": {
+            "status": "pass",
+            "tool": "read_pdf",
+            "errors": [],
+            "reason": null
+          },
+          "expected_values": {
+            "status": "pass",
+            "diffs": [],
+            "reason": null
+          }
+        }
+      ],
+      "findings": [],
+      "error": null
+    }
+  },
+  "inputs": {
+    "identical": true,
+    "differences": [],
+    "left": {
+      "steps": 5,
+      "tokens": 27,
+      "text_length": 90,
+      "boundaries": [
+        2,
+        10,
+        18,
+        26
+      ]
+    },
+    "right": {
+      "steps": 5,
+      "tokens": 27,
+      "text_length": 90,
+      "boundaries": [
+        2,
+        10,
+        18,
+        26
+      ]
+    },
+    "flattened_text": "\n\n<tool_call>\n<function=read_pdf>\n<parameter=page>\n1\n</parameter>\n</function>\n</tool_call>",
+    "token_ids": [
+      271,
+      248058,
+      198,
+      27,
+      1628,
+      86779,
+      38623,
+      29,
+      198,
+      27,
+      15704,
+      28,
+      2799,
+      29,
+      198,
+      16,
+      198,
+      510,
+      15704,
+      29,
+      198,
+      510,
+      1628,
+      29,
+      198,
+      248059,
+      248046
+    ],
+    "changed_boundaries": []
+  },
+  "environments": {
+    "identical": false,
+    "differences": [
+      {
+        "field": "adapter",
+        "left": "vllm_legacy",
+        "right": "vllm_current"
+      },
+      {
+        "field": "interface",
+        "left": "extract_tool_calls_streaming",
+        "right": "parse_delta"
+      },
+      {
+        "field": "fingerprint.adapter",
+        "left": "vllm_legacy",
+        "right": "vllm_current"
+      },
+      {
+        "field": "fingerprint.adapter_interface",
+        "left": "ToolParser.extract_tool_calls_streaming",
+        "right": "Parser.parse_delta"
+      },
+      {
+        "field": "fingerprint.import_command",
+        "left": "from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser",
+        "right": "from vllm.parser.parser_manager import ParserManager; ParserManager.get_parser(tool_parser_name='qwen3_coder', enable_auto_tools=True, tokenizer=tokenizer)"
+      },
+      {
+        "field": "fingerprint.parser_class",
+        "left": "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser",
+        "right": "vllm.parser.parser_manager.ParserManager._compose_parser.<locals>._Parser"
+      },
+      {
+        "field": "fingerprint.vllm_commit",
+        "left": "0decac0d96c42b49572498019f0a0e3600f50398",
+        "right": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708"
+      },
+      {
+        "field": "fingerprint.vllm_distribution_version",
+        "left": "0.22.1+cpu",
+        "right": "0.1.dev653+ga8f6a7ada.cpu"
+      },
+      {
+        "field": "fingerprint.vllm_repo_remote",
+        "left": "https://github.com/vllm-project/vllm.git",
+        "right": null
+      },
+      {
+        "field": "fingerprint.vllm_version",
+        "left": "0.22.1",
+        "right": "0.1.dev653+ga8f6a7ada"
+      }
+    ],
+    "left": {
+      "adapter": "vllm_legacy",
+      "interface": "extract_tool_calls_streaming",
+      "parser": "qwen3_coder",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.22.1",
+        "vllm_distribution_version": "0.22.1+cpu",
+        "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": "https://github.com/vllm-project/vllm.git",
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser",
+        "import_command": "from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser",
+        "adapter": "vllm_legacy",
+        "adapter_interface": "ToolParser.extract_tool_calls_streaming"
+      }
+    },
+    "right": {
+      "adapter": "vllm_current",
+      "interface": "parse_delta",
+      "parser": "qwen3_coder",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.1.dev653+ga8f6a7ada",
+        "vllm_distribution_version": "0.1.dev653+ga8f6a7ada.cpu",
+        "vllm_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": null,
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.parser.parser_manager.ParserManager._compose_parser.<locals>._Parser",
+        "import_command": "from vllm.parser.parser_manager import ParserManager; ParserManager.get_parser(tool_parser_name='qwen3_coder', enable_auto_tools=True, tokenizer=tokenizer)",
+        "adapter": "vllm_current",
+        "adapter_interface": "Parser.parse_delta"
+      }
+    }
+  },
+  "emissions": {
+    "differ": true,
+    "first_diff_step": 2,
+    "left_events": [
+      {
+        "step": 2,
+        "index": 0,
+        "name": "read_pdf",
+        "arguments": ""
+      }
+    ],
+    "right_events": [
+      {
+        "step": 2,
+        "index": 0,
+        "name": "read_pdf"
+      }
+    ],
+    "left_event_count": 3,
+    "right_event_count": 3,
+    "left_steps_with_events": [
+      2,
+      3,
+      4
+    ],
+    "right_steps_with_events": [
+      2,
+      3,
+      4
+    ]
+  },
+  "calls": {
+    "equal_raw": false,
+    "equal_semantic": false,
+    "left_count": 1,
+    "right_count": 1,
+    "calls": [
+      {
+        "index": 0,
+        "left": {
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1",
+          "json_valid": false,
+          "value": null,
+          "checks": {
+            "name": "pass",
+            "json": "fail",
+            "schema": "skipped",
+            "expected_values": "skipped"
+          }
+        },
+        "right": {
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1}",
+          "json_valid": true,
+          "value": {
+            "page": 1
+          },
+          "checks": {
+            "name": "pass",
+            "json": "pass",
+            "schema": "pass",
+            "expected_values": "pass"
+          }
+        },
+        "name_equal": true,
+        "raw_equal": false,
+        "semantic_equal": false
+      }
+    ],
+    "differences": [
+      {
+        "index": 0,
+        "kind": "validity",
+        "left": {
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1",
+          "json_valid": false,
+          "value": null,
+          "checks": {
+            "name": "pass",
+            "json": "fail",
+            "schema": "skipped",
+            "expected_values": "skipped"
+          }
+        },
+        "right": {
+          "name": "read_pdf",
+          "arguments": "{\"page\": 1}",
+          "json_valid": true,
+          "value": {
+            "page": 1
+          },
+          "checks": {
+            "name": "pass",
+            "json": "pass",
+            "schema": "pass",
+            "expected_values": "pass"
+          }
+        }
+      }
+    ]
+  },
+  "verdict": {
+    "equivalent": false,
+    "emissions_differ": true,
+    "timing_only_difference": false,
+    "calls_equal_raw": false,
+    "calls_equal_semantic": false,
+    "left_status": "fail",
+    "right_status": "pass",
+    "findings_left": [
+      "INVALID_ARGUMENT_JSON"
+    ],
+    "findings_right": [],
+    "inputs_identical": true,
+    "environments_identical": false
+  },
+  "status": "fail",
+  "exit_code": 1,
+  "findings": [],
+  "error": null,
+  "saved": {
+    "dir": "runs/compare/read_pdf",
+    "left": "left.json",
+    "right": "right.json",
+    "comparison": "comparison.json"
+  }
+}

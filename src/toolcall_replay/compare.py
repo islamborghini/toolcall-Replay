@@ -15,6 +15,7 @@ from typing import Any
 from jsonschema import Draft202012Validator, SchemaError
 
 from .assemble import AssembledCall, assemble
+from .runner import normalize_events
 from .trace import DeltaEvent, Trace, evidence_for_trace
 
 PASS = "pass"
@@ -944,6 +945,405 @@ def error_result(
         "exit_code": exit_code,
         "checks": {},
         "calls": [],
+        "findings": [],
+        "error": error,
+    }
+
+
+def internal_boundaries(trace: Trace) -> list[int]:
+    """Token offsets of chunk boundaries between chunks (terminal total excluded)."""
+
+    offsets: list[int] = []
+    total = 0
+    for chunk in trace.chunks[:-1]:
+        total += len(chunk.ids)
+        offsets.append(total)
+    return offsets
+
+
+def flatten_token_stream(trace: Trace) -> dict[str, Any]:
+    return {
+        "text": "".join(chunk.text for chunk in trace.chunks),
+        "ids": [token_id for chunk in trace.chunks for token_id in chunk.ids],
+        "request": trace.request.model_dump(mode="json", exclude_none=True),
+        "terminal_finished": bool(trace.chunks) and bool(trace.chunks[-1].finished),
+        "terminal_empty_text": bool(trace.chunks) and trace.chunks[-1].text == "",
+        "steps": len(trace.chunks),
+        "boundaries": internal_boundaries(trace),
+    }
+
+
+def compare_inputs(left_trace: Trace, right_trace: Trace) -> dict[str, Any]:
+    left = flatten_token_stream(left_trace)
+    right = flatten_token_stream(right_trace)
+    differences: list[dict[str, Any]] = []
+    if left["text"] != right["text"]:
+        differences.append(
+            {
+                "field": "text",
+                "left_length": len(left["text"]),
+                "right_length": len(right["text"]),
+            }
+        )
+    if left["ids"] != right["ids"]:
+        differences.append(
+            {
+                "field": "token_ids",
+                "left_length": len(left["ids"]),
+                "right_length": len(right["ids"]),
+            }
+        )
+    if left["request"] != right["request"]:
+        differences.append({"field": "request"})
+    for field in ("terminal_finished", "terminal_empty_text"):
+        if left[field] != right[field]:
+            differences.append(
+                {"field": field, "left": left[field], "right": right[field]}
+            )
+    return {
+        "identical": not differences,
+        "differences": differences,
+        "left": {
+            "steps": left["steps"],
+            "tokens": len(left["ids"]),
+            "text_length": len(left["text"]),
+            "boundaries": left["boundaries"],
+        },
+        "right": {
+            "steps": right["steps"],
+            "tokens": len(right["ids"]),
+            "text_length": len(right["text"]),
+            "boundaries": right["boundaries"],
+        },
+        "flattened_text": left["text"] if left["text"] == right["text"] else None,
+        "token_ids": left["ids"] if left["ids"] == right["ids"] else None,
+        "changed_boundaries": sorted(
+            set(left["boundaries"]) ^ set(right["boundaries"])
+        ),
+    }
+
+
+def _environment_side(run: Mapping[str, Any]) -> dict[str, Any]:
+    fingerprint = run.get("fingerprint")
+    return {
+        "adapter": run.get("adapter"),
+        "interface": run.get("interface"),
+        "parser": run.get("parser"),
+        "fingerprint": fingerprint if isinstance(fingerprint, dict) else None,
+    }
+
+
+def compare_environments(
+    left_run: Mapping[str, Any], right_run: Mapping[str, Any]
+) -> dict[str, Any]:
+    left = _environment_side(left_run)
+    right = _environment_side(right_run)
+    differences: list[dict[str, Any]] = []
+    for key in ("adapter", "interface", "parser"):
+        if left[key] != right[key]:
+            differences.append(
+                {"field": key, "left": left[key], "right": right[key]}
+            )
+    left_fp = left["fingerprint"] or {}
+    right_fp = right["fingerprint"] or {}
+    for key in sorted(set(left_fp) | set(right_fp)):
+        if left_fp.get(key) != right_fp.get(key):
+            differences.append(
+                {
+                    "field": f"fingerprint.{key}",
+                    "left": left_fp.get(key),
+                    "right": right_fp.get(key),
+                }
+            )
+    return {
+        "identical": not differences,
+        "differences": differences,
+        "left": left,
+        "right": right,
+    }
+
+
+def _events_by_step(events: Iterable[Mapping[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    by_step: dict[int, list[dict[str, Any]]] = {}
+    for event in normalize_events(events):
+        step = event.get("step")
+        if type(step) is not int:
+            continue
+        item = {key: value for key, value in event.items() if key != "step"}
+        by_step.setdefault(step, []).append(item)
+    return by_step
+
+
+def compare_emissions(
+    left_events: Iterable[Mapping[str, Any]],
+    right_events: Iterable[Mapping[str, Any]],
+) -> dict[str, Any]:
+    left_list = list(left_events)
+    right_list = list(right_events)
+    left_by = _events_by_step(left_list)
+    right_by = _events_by_step(right_list)
+    steps = sorted(set(left_by) | set(right_by))
+    first_diff: int | None = None
+    left_at: list[dict[str, Any]] = []
+    right_at: list[dict[str, Any]] = []
+    for step in steps:
+        if left_by.get(step, []) != right_by.get(step, []):
+            first_diff = step
+            left_at = [
+                {"step": step, **item} for item in left_by.get(step, [])
+            ]
+            right_at = [
+                {"step": step, **item} for item in right_by.get(step, [])
+            ]
+            break
+    return {
+        "differ": first_diff is not None,
+        "first_diff_step": first_diff,
+        "left_events": left_at,
+        "right_events": right_at,
+        "left_event_count": len(left_list),
+        "right_event_count": len(right_list),
+        "left_steps_with_events": sorted(left_by),
+        "right_steps_with_events": sorted(right_by),
+    }
+
+
+def _call_brief(call: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": call["name"],
+        "arguments": call["arguments"],
+        "json_valid": call["json"]["valid"],
+        "value": call["json"]["value"],
+        "checks": call["checks"],
+    }
+
+
+def compare_calls(
+    left_result: Mapping[str, Any], right_result: Mapping[str, Any]
+) -> dict[str, Any]:
+    left_calls = {call["index"]: call for call in left_result.get("calls", [])}
+    right_calls = {call["index"]: call for call in right_result.get("calls", [])}
+    indexes = sorted(set(left_calls) | set(right_calls))
+    differences: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    raw_equal = True
+    semantic_equal = True
+    for index in indexes:
+        left = left_calls.get(index)
+        right = right_calls.get(index)
+        if left is None or right is None:
+            raw_equal = False
+            semantic_equal = False
+            differences.append(
+                {
+                    "index": index,
+                    "kind": "missing_call",
+                    "left_present": left is not None,
+                    "right_present": right is not None,
+                }
+            )
+            calls.append(
+                {
+                    "index": index,
+                    "left": _call_brief(left) if left else None,
+                    "right": _call_brief(right) if right else None,
+                    "name_equal": False,
+                    "raw_equal": False,
+                    "semantic_equal": False,
+                }
+            )
+            continue
+        name_equal = left["name"] == right["name"]
+        left_valid = bool(left["json"]["valid"])
+        right_valid = bool(right["json"]["valid"])
+        left_semantic = left["json"]["value"] if left_valid else None
+        right_semantic = right["json"]["value"] if right_valid else None
+        semantic_call_equal = (
+            name_equal
+            and left_valid
+            and right_valid
+            and not diff_values(left_semantic, right_semantic)
+        )
+        raw_call_equal = name_equal and left["arguments"] == right["arguments"]
+        if not raw_call_equal:
+            raw_equal = False
+        if not semantic_call_equal:
+            semantic_equal = False
+        kind: str | None = None
+        if not name_equal:
+            kind = "name"
+        elif not raw_call_equal:
+            if not (left_valid and right_valid):
+                kind = "validity"
+            elif not semantic_call_equal:
+                kind = "value"
+            else:
+                kind = "representation"
+        if kind is not None:
+            entry: dict[str, Any] = {
+                "index": index,
+                "kind": kind,
+                "left": _call_brief(left),
+                "right": _call_brief(right),
+            }
+            if left_valid and right_valid and not semantic_call_equal:
+                entry["diffs"] = diff_values(left_semantic, right_semantic)
+            differences.append(entry)
+        calls.append(
+            {
+                "index": index,
+                "left": _call_brief(left),
+                "right": _call_brief(right),
+                "name_equal": name_equal,
+                "raw_equal": raw_call_equal,
+                "semantic_equal": semantic_call_equal,
+            }
+        )
+    return {
+        "equal_raw": raw_equal,
+        "equal_semantic": semantic_equal,
+        "left_count": len(left_calls),
+        "right_count": len(right_calls),
+        "calls": calls,
+        "differences": differences,
+    }
+
+
+def _side_replay_metadata(
+    run: Mapping[str, Any],
+    trace: Trace,
+    invocation: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    events = run.get("events")
+    event_list = events if isinstance(events, list) else []
+    content_events = run.get("content_events")
+    match: bool | None = None
+    if trace.observed is not None and all(
+        isinstance(event, Mapping) for event in event_list
+    ):
+        recorded = normalize_events(
+            event.model_dump(exclude_none=True) for event in trace.observed
+        )
+        match = normalize_events(event_list) == recorded
+    return {
+        "adapter": run.get("adapter"),
+        "interface": run.get("interface"),
+        "parser": run.get("parser"),
+        "finish_status": run.get("finish_status"),
+        "fingerprint": run.get("fingerprint"),
+        "events": event_list,
+        "content_events": content_events if isinstance(content_events, list) else [],
+        "recorded_observation_match": match,
+        "invocation": dict(invocation) if invocation is not None else None,
+    }
+
+
+def compare_replays(
+    left_trace: Trace,
+    left_run: Mapping[str, Any],
+    right_trace: Trace,
+    right_run: Mapping[str, Any],
+    *,
+    left_name: str = "left",
+    right_name: str = "right",
+    left_invocation: Mapping[str, Any] | None = None,
+    right_invocation: Mapping[str, Any] | None = None,
+    left_path: str | None = None,
+    right_path: str | None = None,
+) -> dict[str, Any]:
+    """Compare two replayed runs: emissions per step and complete final calls."""
+
+    left_events = left_run.get("events")
+    right_events = right_run.get("events")
+    left_result = inspect_trace(
+        left_trace,
+        events=left_events if isinstance(left_events, list) else [],
+        evidence="replayed",
+        path=left_path,
+        command="replay",
+        finish_status=left_run.get("finish_status"),
+    )
+    right_result = inspect_trace(
+        right_trace,
+        events=right_events if isinstance(right_events, list) else [],
+        evidence="replayed",
+        path=right_path,
+        command="replay",
+        finish_status=right_run.get("finish_status"),
+    )
+    inputs = compare_inputs(left_trace, right_trace)
+    environments = compare_environments(left_run, right_run)
+    emissions = compare_emissions(
+        left_events if isinstance(left_events, list) else [],
+        right_events if isinstance(right_events, list) else [],
+    )
+    calls = compare_calls(left_result, right_result)
+    left_codes = [finding["code"] for finding in left_result["findings"]]
+    right_codes = [finding["code"] for finding in right_result["findings"]]
+    results_equal = (
+        left_result["status"] == right_result["status"] and left_codes == right_codes
+    )
+    incomplete_sides = [
+        name
+        for name, result in (("left", left_result), ("right", right_result))
+        if result["status"] not in (PASS, FAIL)
+    ]
+    if incomplete_sides:
+        equivalent: bool | None = None
+        status = INCOMPLETE
+        exit_code = 2
+        error: dict[str, Any] | None = {
+            "code": "INCOMPLETE_TRACE",
+            "message": "one or more replays did not complete: "
+            + ", ".join(incomplete_sides),
+            "details": {
+                "left_status": left_result["status"],
+                "right_status": right_result["status"],
+            },
+        }
+    else:
+        equivalent = bool(calls["equal_semantic"] and results_equal)
+        status = PASS if equivalent else FAIL
+        exit_code = 0 if equivalent else 1
+        error = None
+    verdict = {
+        "equivalent": equivalent,
+        "emissions_differ": bool(emissions["differ"]),
+        "timing_only_difference": bool(
+            emissions["differ"] and equivalent is True
+        ),
+        "calls_equal_raw": bool(calls["equal_raw"]),
+        "calls_equal_semantic": bool(calls["equal_semantic"]),
+        "left_status": left_result["status"],
+        "right_status": right_result["status"],
+        "findings_left": left_codes,
+        "findings_right": right_codes,
+        "inputs_identical": bool(inputs["identical"]),
+        "environments_identical": bool(environments["identical"]),
+    }
+    return {
+        "schema_version": RESULT_SCHEMA_VERSION,
+        "tool": TOOL_NAME,
+        "command": "compare",
+        "left": {
+            "name": left_name,
+            "trace": left_result["trace"],
+            "replay": _side_replay_metadata(left_run, left_trace, left_invocation),
+            "result": left_result,
+        },
+        "right": {
+            "name": right_name,
+            "trace": right_result["trace"],
+            "replay": _side_replay_metadata(right_run, right_trace, right_invocation),
+            "result": right_result,
+        },
+        "inputs": inputs,
+        "environments": environments,
+        "emissions": emissions,
+        "calls": calls,
+        "verdict": verdict,
+        "status": status,
+        "exit_code": exit_code,
         "findings": [],
         "error": error,
     }

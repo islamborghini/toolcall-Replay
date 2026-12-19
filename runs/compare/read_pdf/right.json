@@ -1,0 +1,45 @@
+{
+  "ok": true,
+  "adapter": "vllm_current",
+  "interface": "parse_delta",
+  "parser": "qwen3_coder",
+  "fingerprint": {
+    "python": "3.12.12",
+    "python_implementation": "CPython",
+    "platform": "macOS-15.7.4-arm64-arm-64bit",
+    "machine": "arm64",
+    "vllm_version": "0.1.dev653+ga8f6a7ada",
+    "vllm_distribution_version": "0.1.dev653+ga8f6a7ada.cpu",
+    "vllm_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+    "vllm_worktree_dirty": false,
+    "vllm_worktree_dirty_scope": "tracked files only",
+    "vllm_repo_remote": null,
+    "vllm_package_dir": "vllm",
+    "parser_class": "vllm.parser.parser_manager.ParserManager._compose_parser.<locals>._Parser",
+    "import_command": "from vllm.parser.parser_manager import ParserManager; ParserManager.get_parser(tool_parser_name='qwen3_coder', enable_auto_tools=True, tokenizer=tokenizer)",
+    "adapter": "vllm_current",
+    "adapter_interface": "Parser.parse_delta"
+  },
+  "events": [
+    {
+      "step": 2,
+      "index": 0,
+      "id": "chatcmpl-tool-b85a3d5691744fe9",
+      "name": "read_pdf"
+    },
+    {
+      "step": 3,
+      "index": 0,
+      "arguments": "{\"page\": "
+    },
+    {
+      "step": 4,
+      "index": 0,
+      "arguments": "1}"
+    }
+  ],
+  "content_events": [],
+  "reasoning_events": [],
+  "finish_status": "completed",
+  "error": null
+}

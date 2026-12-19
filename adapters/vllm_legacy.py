@@ -62,6 +62,12 @@ def _git(repo_root: Path, *args: str) -> str | None:
     return proc.stdout.strip()
 
 
+def _public_remote(remote: str | None) -> str | None:
+    if remote and remote.startswith(("https://", "http://", "git@", "ssh://")):
+        return remote
+    return None
+
+
 def _distribution_version() -> str | None:
     try:
         from importlib.metadata import version as dist_version
@@ -121,7 +127,7 @@ def _fingerprint(parser_cls: type, vllm_module: Any) -> dict[str, Any]:
             bool(tracked_changes) if tracked_changes is not None else None
         ),
         "vllm_worktree_dirty_scope": "tracked files only",
-        "vllm_repo_remote": remote,
+        "vllm_repo_remote": _public_remote(remote),
         "vllm_package_dir": "vllm",
         "parser_class": f"{parser_cls.__module__}.{parser_cls.__qualname__}",
         "import_command": IMPORT_COMMAND,

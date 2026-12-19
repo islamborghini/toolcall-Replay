@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from .trace import DeltaEvent, Trace
 
 PARSER_FAILURE_STAGE = "extract_tool_calls_streaming"
+PARSER_FAILURE_STAGES = (PARSER_FAILURE_STAGE, "parse_delta")
 TRANSIENT_EVENT_FIELDS = ("id", "type")
 FINISH_STATUSES = ("completed", "incomplete")
 MAX_TIMEOUT_SECONDS = 1_000_000.0
@@ -119,7 +120,7 @@ def _validate_worker_result(
         stage = str(error.get("stage", "unknown"))
         code = (
             "PARSER_EXCEPTION"
-            if stage == PARSER_FAILURE_STAGE
+            if stage in PARSER_FAILURE_STAGES
             else "ADAPTER_ERROR"
         )
         detail = (

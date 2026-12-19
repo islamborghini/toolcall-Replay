@@ -7,12 +7,14 @@ import json
 import math
 import sys
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__
 from .compare import (
     RESULT_SCHEMA_VERSION,
     TOOL_NAME,
+    compare_replays,
     error_result,
     inspect_trace,
     trace_meta,
@@ -96,6 +98,54 @@ def _build_parser() -> argparse.ArgumentParser:
         help="worker timeout in seconds (default: 120)",
     )
     replay_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit exactly one JSON result on stdout",
+    )
+
+    compare_parser = subparsers.add_parser(
+        "compare",
+        help="replay a trace against two configured workers and compare the runs",
+        description=(
+            "Replay one trace (or two trace schedules) through two isolated "
+            "worker configurations, then report the first step where emissions "
+            "differ and compare the complete final calls. Exit 0 when the final "
+            "calls and findings are equivalent, 1 when they differ, 2 on "
+            "invalid input, adapter failure or incomplete replay."
+        ),
+    )
+    compare_parser.add_argument("trace", help="path to a v1 trace JSON file")
+    compare_parser.add_argument(
+        "--left-python", required=True, help="Python executable for the left build"
+    )
+    compare_parser.add_argument(
+        "--left-adapter", required=True, help="adapter script for the left build"
+    )
+    compare_parser.add_argument(
+        "--right-python", required=True, help="Python executable for the right build"
+    )
+    compare_parser.add_argument(
+        "--right-adapter", required=True, help="adapter script for the right build"
+    )
+    compare_parser.add_argument("--left-name", default="left", help="label for the left build")
+    compare_parser.add_argument("--right-name", default="right", help="label for the right build")
+    compare_parser.add_argument(
+        "--left-trace", help="optional trace/schedule override for the left build"
+    )
+    compare_parser.add_argument(
+        "--right-trace", help="optional trace/schedule override for the right build"
+    )
+    compare_parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=120.0,
+        help="worker timeout in seconds (default: 120)",
+    )
+    compare_parser.add_argument(
+        "--save-dir",
+        help="directory to save raw left.json, right.json and comparison.json",
+    )
+    compare_parser.add_argument(
         "--json",
         action="store_true",
         help="emit exactly one JSON result on stdout",
@@ -577,6 +627,273 @@ def _run_replay(args: argparse.Namespace) -> int:
     return int(result["exit_code"])
 
 
+def _format_event_human(event: Mapping[str, Any]) -> str:
+    parts = [f"step {event.get('step')}", f"index {event.get('index')}"]
+    if event.get("id") is not None:
+        parts.append(f"id={_escaped(str(event['id']))}")
+    if event.get("name") is not None:
+        parts.append(f"name={_escaped(str(event['name']))}")
+    if event.get("arguments") is not None:
+        parts.append(f"arguments={_escaped(str(event['arguments']))}")
+    return " ".join(parts)
+
+
+def _call_brief_human(call: Mapping[str, Any] | None) -> str:
+    if call is None:
+        return "<absent>"
+    name = call.get("name")
+    args = call.get("arguments")
+    valid = call.get("json_valid")
+    return (
+        f"name={name!r} arguments={args!r} json_valid={valid} "
+        f"value={json.dumps(call.get('value'), ensure_ascii=False)}"
+    )
+
+
+def format_compare_human(result: Mapping[str, Any]) -> str:
+    left = result["left"]
+    right = result["right"]
+    inputs = result["inputs"]
+    environments = result["environments"]
+    emissions = result["emissions"]
+    calls = result["calls"]
+    verdict = result["verdict"]
+    lines: list[str] = [
+        f"Compare: {left['name']} vs {right['name']}",
+        f"Left:  {left['name']} | status={left['result']['status']} | "
+        f"findings={[f['code'] for f in left['result']['findings']]} | "
+        f"commit={(left['replay'].get('fingerprint') or {}).get('vllm_commit')} | "
+        f"adapter={left['replay'].get('adapter')}",
+        f"Right: {right['name']} | status={right['result']['status']} | "
+        f"findings={[f['code'] for f in right['result']['findings']]} | "
+        f"commit={(right['replay'].get('fingerprint') or {}).get('vllm_commit')} | "
+        f"adapter={right['replay'].get('adapter')}",
+        f"Inputs identical: {str(inputs['identical']).lower()} "
+        f"(left steps={inputs['left']['steps']}, right steps={inputs['right']['steps']}, "
+        f"changed boundaries={inputs['changed_boundaries']})",
+        f"Environments identical: {str(environments['identical']).lower()}",
+    ]
+    for diff in environments["differences"]:
+        field = diff["field"]
+        if field in ("adapter", "interface", "parser"):
+            lines.append(
+                f"  env {field}: left={diff['left']!r} right={diff['right']!r}"
+            )
+        else:
+            lines.append(
+                f"  env {field}: left={diff['left']!r} right={diff['right']!r}"
+            )
+    if emissions["differ"]:
+        lines.append(f"First emission difference: step {emissions['first_diff_step']}")
+        lines.append("  left:")
+        for event in emissions["left_events"]:
+            lines.append("    " + _format_event_human(event))
+        lines.append("  right:")
+        for event in emissions["right_events"]:
+            lines.append("    " + _format_event_human(event))
+    else:
+        lines.append("First emission difference: none")
+    lines.append(
+        f"Final calls: raw_equal={str(calls['equal_raw']).lower()} "
+        f"semantic_equal={str(calls['equal_semantic']).lower()}"
+    )
+    for call in calls["calls"]:
+        lines.append(f"  call {call['index']} left:  {_call_brief_human(call['left'])}")
+        lines.append(f"  call {call['index']} right: {_call_brief_human(call['right'])}")
+    lines.append("")
+    if result["status"] == "incomplete":
+        error = result.get("error") or {}
+        lines.append("Result: INCOMPLETE — evaluation incomplete (exit 2)")
+        if error:
+            lines.append(f"  {error.get('code')}: {error.get('message')}")
+    elif verdict["equivalent"]:
+        suffix = (
+            " (emission timing differs only)"
+            if verdict["timing_only_difference"]
+            else ""
+        )
+        lines.append(f"Result: EQUIVALENT — final calls and findings match (exit 0){suffix}")
+    else:
+        lines.append("Result: DIFFERENT — replayed runs diverge (exit 1)")
+    return "\n".join(lines)
+
+
+def _compare_worker_failure_envelope(
+    exc: WorkerError,
+    *,
+    side: str,
+    base_trace: Any,
+    base_path: str,
+    left_run: Mapping[str, Any] | None,
+    right_run: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    details: dict[str, Any] = {"side": side}
+    if exc.returncode is not None:
+        details["returncode"] = exc.returncode
+    if exc.stderr:
+        details["stderr_tail"] = exc.stderr
+    if isinstance(exc.result, dict) and isinstance(exc.result.get("error"), dict):
+        details["worker_error"] = exc.result["error"]
+    error = {"code": exc.code, "message": exc.message, "details": details}
+    envelope = error_result(
+        error,
+        path=base_path,
+        command="compare",
+        status="error",
+        exit_code=2,
+        evidence="none",
+        trace=trace_meta(base_trace, base_path, complete=base_trace.is_complete),
+    )
+    envelope["left"] = left_run
+    envelope["right"] = right_run
+    return envelope
+
+
+def _run_compare(args: argparse.Namespace) -> int:
+    base_path = str(args.trace)
+    left_path = str(args.left_trace or args.trace)
+    right_path = str(args.right_trace or args.trace)
+    cache: dict[str, Any] = {}
+
+    def get_trace(path: str):
+        if path not in cache:
+            cache[path] = load_trace(path)
+        return cache[path]
+
+    try:
+        base_trace = get_trace(base_path)
+        left_trace = get_trace(left_path)
+        right_trace = get_trace(right_path)
+    except TraceError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            result = error_result(exc.to_dict(), path=base_path, command="compare")
+            result["left"] = None
+            result["right"] = None
+            _write_json(result)
+        return 2
+
+    runs: dict[str, dict[str, Any] | None] = {"left": None, "right": None}
+    sides = [
+        (
+            "left",
+            left_trace,
+            left_path,
+            args.left_python,
+            args.left_adapter,
+        ),
+        (
+            "right",
+            right_trace,
+            right_path,
+            args.right_python,
+            args.right_adapter,
+        ),
+    ]
+    for side, trace, _path, python, adapter in sides:
+        try:
+            runs[side] = run_worker(
+                build_probe_payload(trace),
+                python=python,
+                adapter=adapter,
+                timeout=args.timeout,
+            )
+        except WorkerError as exc:
+            sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+            if args.json:
+                _write_json(
+                    _compare_worker_failure_envelope(
+                        exc,
+                        side=side,
+                        base_trace=base_trace,
+                        base_path=base_path,
+                        left_run=runs["left"],
+                        right_run=runs["right"],
+                    )
+                )
+            return 2
+
+    left_run = runs["left"]
+    right_run = runs["right"]
+    assert left_run is not None and right_run is not None
+    try:
+        result = compare_replays(
+            left_trace,
+            left_run,
+            right_trace,
+            right_run,
+            left_name=args.left_name,
+            right_name=args.right_name,
+            left_invocation={
+                "python": str(args.left_python),
+                "adapter": str(args.left_adapter),
+                "timeout": args.timeout,
+            },
+            right_invocation={
+                "python": str(args.right_python),
+                "adapter": str(args.right_adapter),
+                "timeout": args.timeout,
+            },
+            left_path=left_path,
+            right_path=right_path,
+        )
+    except Exception as exc:
+        error = {
+            "code": "EVALUATION_ERROR",
+            "message": f"comparison failed: {type(exc).__name__}: {exc}",
+        }
+        sys.stderr.write(f"{PROG}: {error['code']}: {error['message']}\n")
+        if args.json:
+            failed = error_result(
+                error,
+                path=base_path,
+                command="compare",
+                status="error",
+                exit_code=2,
+                trace=trace_meta(base_trace, base_path, complete=base_trace.is_complete),
+            )
+            failed["left"] = None
+            failed["right"] = None
+            _write_json(failed)
+        return 2
+
+    if args.save_dir:
+        save_dir = Path(args.save_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
+        saved = {
+            "dir": str(args.save_dir),
+            "left": "left.json",
+            "right": "right.json",
+            "comparison": "comparison.json",
+        }
+        result["saved"] = saved
+        (save_dir / "left.json").write_text(
+            json.dumps(left_run, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (save_dir / "right.json").write_text(
+            json.dumps(right_run, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (save_dir / "comparison.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+
+    if args.json:
+        _write_json(result)
+    else:
+        _write_stdout(format_compare_human(result) + "\n")
+
+    if result["status"] in ("incomplete", "invalid", "error"):
+        error = result.get("error") or {}
+        sys.stderr.write(
+            f"{PROG}: {error.get('code', 'ERROR')}: "
+            f"{error.get('message', 'comparison incomplete')}\n"
+        )
+    return int(result["exit_code"])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -584,6 +901,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_inspect(args)
     if args.command == "replay":
         return _run_replay(args)
+    if args.command == "compare":
+        return _run_compare(args)
     parser.print_usage(sys.stderr)
     return 2
 
