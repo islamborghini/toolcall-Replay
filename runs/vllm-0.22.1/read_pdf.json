@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "kind": "probe_run",
+  "evidence": "replayed",
+  "trace": {
+    "path": "fixtures/qwen3/read_pdf.json",
+    "sha256": "809763d9a4808198e06810b3719fc5edbb5490a8d1dbdbf7da2899916acbfdf7"
+  },
+  "command": ".venv/bin/python scripts/record_legacy_run.py",
+  "reproduce": "uv run --python 3.12 pytest tests/integration/test_legacy_probe.py -q",
+  "normalization": "transient tool call ids are stripped when comparing fresh runs and the recorded observation",
+  "runs": [
+    {
+      "ok": true,
+      "adapter": "vllm_legacy",
+      "interface": "extract_tool_calls_streaming",
+      "parser": "qwen3_coder",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.22.1",
+        "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": "https://github.com/vllm-project/vllm.git",
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser",
+        "import_command": "from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser",
+        "adapter": "vllm_legacy",
+        "adapter_interface": "ToolParser.extract_tool_calls_streaming"
+      },
+      "events": [
+        {
+          "step": 2,
+          "index": 0,
+          "id": "call_703688ad5fc14db88ef19649",
+          "name": "read_pdf",
+          "arguments": ""
+        },
+        {
+          "step": 3,
+          "index": 0,
+          "arguments": "{"
+        },
+        {
+          "step": 4,
+          "index": 0,
+          "arguments": "\"page\": 1"
+        }
+      ],
+      "content_events": [
+        {
+          "step": 1,
+          "text": "\n\n"
+        },
+        {
+          "step": 5,
+          "text": ""
+        }
+      ],
+      "finish_status": "completed",
+      "error": null
+    },
+    {
+      "ok": true,
+      "adapter": "vllm_legacy",
+      "interface": "extract_tool_calls_streaming",
+      "parser": "qwen3_coder",
+      "fingerprint": {
+        "python": "3.12.12",
+        "python_implementation": "CPython",
+        "platform": "macOS-15.7.4-arm64-arm-64bit",
+        "machine": "arm64",
+        "vllm_version": "0.22.1",
+        "vllm_commit": "0decac0d96c42b49572498019f0a0e3600f50398",
+        "vllm_worktree_dirty": false,
+        "vllm_worktree_dirty_scope": "tracked files only",
+        "vllm_repo_remote": "https://github.com/vllm-project/vllm.git",
+        "vllm_package_dir": "vllm",
+        "parser_class": "vllm.tool_parsers.qwen3coder_tool_parser.Qwen3CoderToolParser",
+        "import_command": "from vllm.tool_parsers.qwen3coder_tool_parser import Qwen3CoderToolParser",
+        "adapter": "vllm_legacy",
+        "adapter_interface": "ToolParser.extract_tool_calls_streaming"
+      },
+      "events": [
+        {
+          "step": 2,
+          "index": 0,
+          "id": "call_3ad2433da3a34e39851f9730",
+          "name": "read_pdf",
+          "arguments": ""
+        },
+        {
+          "step": 3,
+          "index": 0,
+          "arguments": "{"
+        },
+        {
+          "step": 4,
+          "index": 0,
+          "arguments": "\"page\": 1"
+        }
+      ],
+      "content_events": [
+        {
+          "step": 1,
+          "text": "\n\n"
+        },
+        {
+          "step": 5,
+          "text": ""
+        }
+      ],
+      "finish_status": "completed",
+      "error": null
+    }
+  ],
+  "comparison": {
+    "fresh_runs_match": true,
+    "recorded_observation_match": true,
+    "name": "read_pdf",
+    "assembled_arguments": "{\"page\": 1",
+    "json_valid": false,
+    "findings": [
+      "INVALID_ARGUMENT_JSON"
+    ],
+    "status": "fail"
+  }
+}
