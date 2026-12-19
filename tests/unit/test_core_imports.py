@@ -31,9 +31,11 @@ def test_pyproject_keeps_vllm_out_of_core_dependencies() -> None:
 
     root = Path(__file__).resolve().parents[2]
     text = (root / "pyproject.toml").read_text(encoding="utf-8")
-    core = text.split("[dependency-groups]")[0]
-    assert "vllm" not in core.lower()
-    assert "torch" not in core.lower()
-    assert "pydantic" in core.lower()
-    assert "jsonschema" in core.lower()
-    assert 'requires-python = ">=3.12' in core
+    start = text.index("dependencies = [")
+    end = text.index("]", start)
+    dependencies = text[start:end].lower()
+    assert "vllm" not in dependencies
+    assert "torch" not in dependencies
+    assert "pydantic" in dependencies
+    assert "jsonschema" in dependencies
+    assert 'requires-python = ">=3.12' in text

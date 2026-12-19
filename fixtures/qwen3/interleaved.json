@@ -108,7 +108,8 @@
     {
       "step": 2,
       "index": 0,
-      "arguments": "{\"page\": 2, \"note\": \"café ☕ \\\"quo"
+      "arguments": "{\"page\": 2, \"note\": \"café ☕ \\\"quo",
+      "name": "pdf"
     },
     {
       "step": 2,
