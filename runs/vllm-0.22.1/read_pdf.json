@@ -8,9 +8,8 @@
   },
   "command": ".venv/bin/python scripts/record_legacy_run.py",
   "setup_commands": [
-    "git clone --depth 1 --branch v0.22.1 https://github.com/vllm-project/vllm.git ../toolcall-vllm-0221",
     "uv venv --python 3.12 .venv-legacy",
-    "VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -e ../toolcall-vllm-0221",
+    "VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -r runs/vllm-0.22.1/requirements.lock",
     "uv sync --python 3.12"
   ],
   "reproduce": "uv run --python 3.12 pytest tests/integration/test_legacy_probe.py -q",
@@ -42,7 +41,7 @@
         {
           "step": 2,
           "index": 0,
-          "id": "call_d4726e4683604e808dc63b64",
+          "id": "call_596649023e6740d1b6f4d157",
           "name": "read_pdf",
           "arguments": ""
         },
@@ -96,7 +95,7 @@
         {
           "step": 2,
           "index": 0,
-          "id": "call_845f788aabb04a22b17a25da",
+          "id": "call_730a2cfe0165426388e32e8c",
           "name": "read_pdf",
           "arguments": ""
         },

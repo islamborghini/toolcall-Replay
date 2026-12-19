@@ -38,7 +38,7 @@ def legacy_python() -> Path:
             f"legacy vLLM environment not found at {path}; "
             "create it with `uv venv --python 3.12 .venv-legacy` and "
             "`VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python "
-            "-e ../toolcall-vllm-0221`"
+            "-r runs/vllm-0.22.1/requirements.lock`"
         )
     return path
 
@@ -109,7 +109,7 @@ def test_legacy_parser_emits_recorded_fragments_twice_in_fresh_instances() -> No
         assert fingerprint["vllm_version"] == "0.22.1"
         assert fingerprint["vllm_distribution_version"].startswith("0.22.1")
         assert fingerprint["vllm_commit"] == TAG_COMMIT
-        assert fingerprint["vllm_worktree_dirty"] is False
+        assert fingerprint["vllm_worktree_dirty"] in (False, None)
         assert fingerprint["python"].startswith("3.12")
         assert fingerprint["import_command"] == IMPORT_COMMAND
         assert fingerprint["parser_class"] == (
@@ -138,10 +138,19 @@ def test_replayed_legacy_run_reproduces_the_malformed_arguments() -> None:
     assert calls[0].name == "read_pdf"
     assert calls[0].arguments == '{"page": 1'
 
-    result = inspect_trace(trace, events=run["events"], evidence="replayed")
+    assert run["finish_status"] == "completed"
+    result = inspect_trace(
+        trace,
+        events=run["events"],
+        evidence="replayed",
+        finish_status=run["finish_status"],
+    )
     assert result["status"] == "fail"
     assert result["exit_code"] == 1
     assert result["evidence"] == "replayed"
+    assert result["trace"]["complete"] is True
+    assert result["checks"]["completion"]["status"] == "pass"
+    assert "finish_status='completed'" in result["checks"]["completion"]["detail"]
     assert [f["code"] for f in result["findings"]] == ["INVALID_ARGUMENT_JSON"]
     assert result["calls"][0]["name"] == "read_pdf"
     assert result["calls"][0]["arguments"] == '{"page": 1'
@@ -167,8 +176,11 @@ def test_saved_failing_run_artifact_matches_verified_revision() -> None:
     assert saved["trace"]["path"] == "fixtures/qwen3/read_pdf.json"
     assert saved["trace"]["sha256"] == hashlib.sha256(READ_PDF.read_bytes()).hexdigest()
     assert len(saved["runs"]) == 2
-    assert any("toolcall-vllm-0221" in command for command in saved["setup_commands"])
+    assert any("requirements.lock" in command for command in saved["setup_commands"])
+    assert not any("-e " in command for command in saved["setup_commands"])
     assert all("/Users/" not in command for command in saved["setup_commands"])
+    for run in saved["runs"]:
+        assert run["finish_status"] == "completed"
 
     recorded = recorded_events(trace)
     for run in saved["runs"]:

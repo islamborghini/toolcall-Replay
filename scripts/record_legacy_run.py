@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -35,48 +36,110 @@ from toolcall_replay.trace import load_trace
 
 TRACE_REL = "fixtures/qwen3/read_pdf.json"
 OUT_DIR = ROOT / "runs" / "vllm-0.22.1"
+LOCK_REL = "runs/vllm-0.22.1/requirements.lock"
 LEGACY_PYTHON = ROOT / ".venv-legacy" / "bin" / "python"
 ADAPTER = ROOT / "adapters" / "vllm_legacy.py"
+VLLM_REPO = "https://github.com/vllm-project/vllm.git"
+VLLM_TAG = "v0.22.1"
+VLLM_COMMIT = "0decac0d96c42b49572498019f0a0e3600f50398"
+VLLM_REQUIREMENT = f"vllm @ git+{VLLM_REPO}@{VLLM_COMMIT}"
 SETUP_COMMANDS = [
-    "git clone --depth 1 --branch v0.22.1 https://github.com/vllm-project/vllm.git ../toolcall-vllm-0221",
     "uv venv --python 3.12 .venv-legacy",
-    "VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -e ../toolcall-vllm-0221",
+    f"VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -r {LOCK_REL}",
     "uv sync --python 3.12",
     ".venv/bin/python scripts/record_legacy_run.py",
 ]
+PINNED_REQUIREMENT = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^\]]+\])?==[^\s;]+(\s*;.*)?$"
+)
+FORBIDDEN_MARKERS = (
+    str(ROOT),
+    "/Users/",
+    "/private/",
+    "/tmp/",
+    "file://",
+    "$VLLM_CHECKOUT",
+)
+WINDOWS_ABS = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
 
 
-def write_lock(fingerprint: dict[str, Any]) -> None:
+def _is_vllm_requirement(line: str) -> bool:
+    return (
+        re.match(
+            r"^vllm(?:\[[^\]]+\])?(?:\s*(?:===?|@|;|$))",
+            line.strip(),
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _check_forbidden(text: str, what: str) -> None:
+    for marker in FORBIDDEN_MARKERS:
+        if marker in text:
+            raise SystemExit(
+                f"refusing to write {what} containing forbidden text {marker!r}"
+            )
+    if WINDOWS_ABS.search(text):
+        raise SystemExit(
+            f"refusing to write {what} containing an absolute Windows path"
+        )
+
+
+def freeze_output() -> str:
     proc = subprocess.run(
         ["uv", "pip", "freeze", "--python", str(LEGACY_PYTHON)],
         cwd=ROOT,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
     )
-    lines = [
-        line
-        for line in proc.stdout.splitlines()
-        if not line.startswith("-e file://")
-    ]
+    return proc.stdout
+
+
+def build_lock_text(
+    fingerprint: dict[str, Any], freeze_output: str, *, platform_name: str | None = None
+) -> str:
+    commit = fingerprint.get("vllm_commit")
+    if commit != VLLM_COMMIT:
+        raise SystemExit(
+            f"refusing to record unexpected vLLM commit {commit!r}; "
+            f"expected {VLLM_COMMIT}"
+        )
+    pins: list[str] = []
+    for raw_line in freeze_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(("-e ", "--editable")) or "file://" in line:
+            continue
+        if _is_vllm_requirement(line):
+            continue
+        if not PINNED_REQUIREMENT.match(line):
+            raise SystemExit(
+                f"refusing to write non-pinned requirement from freeze: {line}"
+            )
+        pins.append(line)
+    if not pins:
+        raise SystemExit("uv pip freeze returned no pinned requirements")
+
     header = [
-        "# Dependency lock for the legacy probe environment (uv pip freeze output below).",
-        f"# Python {fingerprint['python']} on {fingerprint['platform']}.",
-        "# The editable vLLM checkout path is redacted; it was:",
-        f"#   repo: {fingerprint['vllm_repo_remote']}",
-        f"#   tag v0.22.1 @ {fingerprint['vllm_commit']}",
-        f"#   distribution: {fingerprint.get('vllm_distribution_version')} "
-        f"(module __version__: {fingerprint['vllm_version']}), editable, "
+        "# Dependency lock for the legacy probe environment (uv pip freeze output).",
+        f"# Python {fingerprint['python']} on {platform_name or fingerprint['platform']}.",
+        f"# Measured vLLM source: {VLLM_REPO}",
+        f"#   tag {VLLM_TAG} @ {commit}",
+        f"#   distribution {fingerprint.get('vllm_distribution_version')} "
+        f"(module __version__: {fingerprint['vllm_version']}), "
         "built with VLLM_TARGET_DEVICE=empty",
-        f"#   setup: {SETUP_COMMANDS[0]}",
-        f"#   setup: {SETUP_COMMANDS[1]}",
-        f"#   setup: {SETUP_COMMANDS[2]}",
-        "-e file://$VLLM_CHECKOUT",
+        "# The editable local checkout path is not stored; vLLM is pinned by commit below.",
+        "# Drop-in install into a fresh Python 3.12 virtual environment:",
+        "#   uv venv --python 3.12 .venv-legacy",
+        f"#   VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -r {LOCK_REL}",
     ]
-    lock = "\n".join(header + lines) + "\n"
-    if str(ROOT) in lock or "/Users/" in lock:
-        raise SystemExit("refusing to write lock containing an absolute local path")
-    (OUT_DIR / "requirements.lock").write_text(lock, encoding="utf-8")
+    lock = "\n".join(header + [VLLM_REQUIREMENT] + pins) + "\n"
+    _check_forbidden(lock, "lock")
+    return lock
 
 
 def main() -> int:
@@ -88,8 +151,11 @@ def main() -> int:
         run_worker(payload, python=LEGACY_PYTHON, adapter=ADAPTER, timeout=300)
         for _ in range(2)
     ]
-    if not all(run.get("ok") for run in runs):
-        raise SystemExit("probe run failed: " + json.dumps(runs, indent=2))
+    if not all(
+        run.get("ok") is True and run.get("finish_status") == "completed"
+        for run in runs
+    ):
+        raise SystemExit("probe run did not complete: " + json.dumps(runs, indent=2))
 
     recorded = normalize_events(
         [event.model_dump(exclude_none=True) for event in (trace.observed or [])]
@@ -98,7 +164,12 @@ def main() -> int:
     fresh_match = normalized[0] == normalized[1]
     recorded_match = all(events == recorded for events in normalized)
 
-    result = inspect_trace(trace, events=runs[0]["events"], evidence="replayed")
+    result = inspect_trace(
+        trace,
+        events=runs[0]["events"],
+        evidence="replayed",
+        finish_status=runs[0]["finish_status"],
+    )
     calls = result.get("calls") or []
     call = calls[0] if calls else None
     artifact = {
@@ -129,12 +200,12 @@ def main() -> int:
         },
     }
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(artifact, indent=2, ensure_ascii=False) + "\n"
-    if str(ROOT) in raw or "/Users/" in raw:
-        raise SystemExit("refusing to write run containing an absolute local path")
+    _check_forbidden(raw, "run artifact")
+    lock_text = build_lock_text(runs[0]["fingerprint"], freeze_output())
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "read_pdf.json").write_text(raw, encoding="utf-8")
-    write_lock(runs[0]["fingerprint"])
+    (OUT_DIR / "requirements.lock").write_text(lock_text, encoding="utf-8")
 
     print("Emitted tool fragments (run 1, whitespace escaped):")
     for event in runs[0]["events"]:

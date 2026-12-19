@@ -4,14 +4,42 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
-from typing import Sequence
+from collections.abc import Iterable, Mapping
+from typing import Any, Sequence
 
 from . import __version__
-from .compare import error_result, inspect_trace
+from .compare import (
+    RESULT_SCHEMA_VERSION,
+    TOOL_NAME,
+    error_result,
+    inspect_trace,
+    trace_meta,
+)
+from .runner import (
+    MAX_TIMEOUT_SECONDS,
+    WorkerError,
+    build_probe_payload,
+    normalize_events,
+    run_worker,
+)
 from .trace import TraceError, load_trace
 
 PROG = "toolcall-replay"
+
+
+def _positive_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid timeout value: {value!r}") from None
+    if not math.isfinite(seconds) or seconds <= 0 or seconds > MAX_TIMEOUT_SECONDS:
+        raise argparse.ArgumentTypeError(
+            "timeout must be a positive finite number of seconds up to "
+            f"{MAX_TIMEOUT_SECONDS:g}"
+        )
+    return seconds
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -35,6 +63,39 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inspect_parser.add_argument("trace", help="path to a v1 trace JSON file")
     inspect_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit exactly one JSON result on stdout",
+    )
+
+    replay_parser = subparsers.add_parser(
+        "replay",
+        help="replay a trace through an isolated parser worker",
+        description=(
+            "Send only the trace inputs to a parser worker running in its own "
+            "Python environment, then evaluate the emitted events as replayed "
+            "evidence. Adapter and worker failures exit 2; parser exceptions "
+            "exit 1."
+        ),
+    )
+    replay_parser.add_argument("trace", help="path to a v1 trace JSON file")
+    replay_parser.add_argument(
+        "--python",
+        required=True,
+        help="Python executable of the isolated parser environment",
+    )
+    replay_parser.add_argument(
+        "--adapter",
+        required=True,
+        help="path to the adapter worker script for that parser interface",
+    )
+    replay_parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=120.0,
+        help="worker timeout in seconds (default: 120)",
+    )
+    replay_parser.add_argument(
         "--json",
         action="store_true",
         help="emit exactly one JSON result on stdout",
@@ -149,6 +210,30 @@ def format_human(result: dict) -> str:
         f"Evidence: {result['evidence']} ({_evidence_detail(result['evidence'])})"
     )
 
+    replay = result.get("replay")
+    if isinstance(replay, dict):
+        lines.append(
+            f"Replay: adapter={replay.get('adapter')} "
+            f"interface={replay.get('interface')} "
+            f"parser={replay.get('parser')} "
+            f"finish_status={replay.get('finish_status')}"
+        )
+        fingerprint = replay.get("fingerprint")
+        if isinstance(fingerprint, dict):
+            lines.append(
+                f"Replay environment: vllm {fingerprint.get('vllm_version')} "
+                f"(commit {fingerprint.get('vllm_commit')}, "
+                f"python {fingerprint.get('python')}, "
+                f"{fingerprint.get('platform')})"
+            )
+        match = replay.get("recorded_observation_match")
+        match_text = (
+            "not recorded"
+            if match is None
+            else ("match" if match is True else "MISMATCH")
+        )
+        lines.append(f"Recorded observation: {match_text}")
+
     checks = result.get("checks") or {}
     completion = checks.get("completion")
     if completion is not None:
@@ -228,6 +313,10 @@ def format_human(result: dict) -> str:
         lines.append("Result: INCOMPLETE — evaluation incomplete (exit 2)")
         if error:
             lines.append(f"  {error['code']}: {error['message']}")
+    elif status == "error":
+        lines.append("Result: ERROR — adapter or worker failure (exit 2)")
+        if error:
+            lines.append(f"  {error['code']}: {error['message']}")
     else:
         lines.append("Result: INVALID — trace could not be evaluated (exit 2)")
         if error:
@@ -286,11 +375,215 @@ def _run_inspect(args: argparse.Namespace) -> int:
     return int(result["exit_code"])
 
 
+def _recorded_observation_match(
+    trace: Any, events: Iterable[Mapping[str, Any]]
+) -> bool | None:
+    if trace.observed is None:
+        return None
+    event_list = list(events)
+    if not all(isinstance(event, Mapping) for event in event_list):
+        return None
+    recorded = normalize_events(
+        event.model_dump(exclude_none=True) for event in trace.observed
+    )
+    return normalize_events(event_list) == recorded
+
+
+def _replay_metadata(
+    run: Mapping[str, Any] | None,
+    args: argparse.Namespace,
+    trace: Any,
+    *,
+    include_match: bool = True,
+) -> dict[str, Any] | None:
+    if not isinstance(run, Mapping):
+        return None
+    events = run.get("events")
+    event_list = events if isinstance(events, list) else []
+    content_events = run.get("content_events")
+    return {
+        "adapter": run.get("adapter"),
+        "interface": run.get("interface"),
+        "parser": run.get("parser"),
+        "finish_status": run.get("finish_status"),
+        "fingerprint": run.get("fingerprint"),
+        "events": event_list,
+        "content_events": content_events if isinstance(content_events, list) else [],
+        "recorded_observation_match": (
+            _recorded_observation_match(trace, event_list) if include_match else None
+        ),
+        "invocation": {
+            "python": str(args.python),
+            "adapter": str(args.adapter),
+            "timeout": args.timeout,
+        },
+    }
+
+
+def _worker_failure_result(
+    exc: WorkerError,
+    trace: Any,
+    path: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    if exc.returncode is not None:
+        details["returncode"] = exc.returncode
+    if exc.stderr:
+        details["stderr_tail"] = exc.stderr
+    if isinstance(exc.result, dict) and isinstance(exc.result.get("error"), dict):
+        details["worker_error"] = exc.result["error"]
+    error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+    if details:
+        error["details"] = details
+    result = error_result(
+        error,
+        path=path,
+        command="replay",
+        status="error",
+        exit_code=2,
+        evidence="none",
+        trace=trace_meta(trace, path, complete=trace.is_complete),
+    )
+    has_worker_metadata = isinstance(exc.result, dict) and any(
+        key in exc.result
+        for key in ("adapter", "interface", "parser", "fingerprint", "events")
+    )
+    result["replay"] = (
+        _replay_metadata(exc.result, args, trace, include_match=False)
+        if has_worker_metadata
+        else None
+    )
+    return result
+
+
+def _parser_exception_result(
+    exc: WorkerError,
+    trace: Any,
+    path: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    run = exc.result if isinstance(exc.result, dict) else {}
+    worker_error = run.get("error") if isinstance(run.get("error"), dict) else {}
+    stage = str(worker_error.get("stage", "extract_tool_calls_streaming"))
+    error_type = str(worker_error.get("type", "Exception"))
+    error_message = str(worker_error.get("message", exc.message))
+    step = worker_error.get("step") if type(worker_error.get("step")) is int else None
+    details: dict[str, Any] = dict(worker_error)
+    if exc.stderr:
+        details["stderr_tail"] = exc.stderr
+    message = f"parser raised {error_type} during {stage}"
+    if step is not None:
+        message += f" at step {step}"
+    message += f": {error_message}"
+    return {
+        "schema_version": RESULT_SCHEMA_VERSION,
+        "tool": TOOL_NAME,
+        "command": "replay",
+        "trace": trace_meta(trace, path, complete=trace.is_complete),
+        "evidence": "replayed",
+        "status": "fail",
+        "exit_code": 1,
+        "checks": {},
+        "calls": [],
+        "findings": [
+            {
+                "code": "PARSER_EXCEPTION",
+                "severity": "error",
+                "index": None,
+                "step": step,
+                "message": message,
+                "details": details,
+            }
+        ],
+        "error": None,
+        "replay": _replay_metadata(run, args, trace),
+    }
+
+
+def _run_replay(args: argparse.Namespace) -> int:
+    path = str(args.trace)
+    try:
+        trace = load_trace(path)
+    except TraceError as exc:
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            result = error_result(exc.to_dict(), path=path, command="replay")
+            result["replay"] = None
+            _write_json(result)
+        return 2
+
+    payload = build_probe_payload(trace)
+    try:
+        run = run_worker(
+            payload,
+            python=args.python,
+            adapter=args.adapter,
+            timeout=args.timeout,
+        )
+    except WorkerError as exc:
+        if exc.code == "PARSER_EXCEPTION":
+            result = _parser_exception_result(exc, trace, path, args)
+            if args.json:
+                _write_json(result)
+            else:
+                _write_stdout(format_human(result) + "\n")
+            return 1
+        sys.stderr.write(f"{PROG}: {exc.code}: {exc.message}\n")
+        if args.json:
+            _write_json(_worker_failure_result(exc, trace, path, args))
+        return 2
+
+    try:
+        result = inspect_trace(
+            trace,
+            events=run["events"],
+            evidence="replayed",
+            path=path,
+            command="replay",
+            finish_status=run.get("finish_status"),
+        )
+    except Exception as exc:
+        error = {
+            "code": "EVALUATION_ERROR",
+            "message": f"evaluation failed: {type(exc).__name__}: {exc}",
+        }
+        sys.stderr.write(f"{PROG}: {error['code']}: {error['message']}\n")
+        if args.json:
+            failed = error_result(
+                error,
+                path=path,
+                command="replay",
+                status="error",
+                exit_code=2,
+                trace=trace_meta(trace, path, complete=trace.is_complete),
+            )
+            failed["replay"] = None
+            _write_json(failed)
+        return 2
+
+    result["replay"] = _replay_metadata(run, args, trace)
+    if args.json:
+        _write_json(result)
+    else:
+        _write_stdout(format_human(result) + "\n")
+
+    if result["status"] in ("incomplete", "invalid", "error"):
+        error = result.get("error") or {}
+        sys.stderr.write(
+            f"{PROG}: {error.get('code', 'ERROR')}: "
+            f"{error.get('message', 'evaluation incomplete')}\n"
+        )
+    return int(result["exit_code"])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "inspect":
         return _run_inspect(args)
+    if args.command == "replay":
+        return _run_replay(args)
     parser.print_usage(sys.stderr)
     return 2
 

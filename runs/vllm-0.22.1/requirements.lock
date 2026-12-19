@@ -1,13 +1,13 @@
-# Dependency lock for the legacy probe environment (uv pip freeze output below).
+# Dependency lock for the legacy probe environment (uv pip freeze output).
 # Python 3.12.12 on macOS-15.7.4-arm64-arm-64bit.
-# The editable vLLM checkout path is redacted; it was:
-#   repo: https://github.com/vllm-project/vllm.git
+# Measured vLLM source: https://github.com/vllm-project/vllm.git
 #   tag v0.22.1 @ 0decac0d96c42b49572498019f0a0e3600f50398
-#   distribution: 0.22.1+cpu (module __version__: 0.22.1), editable, built with VLLM_TARGET_DEVICE=empty
-#   setup: git clone --depth 1 --branch v0.22.1 https://github.com/vllm-project/vllm.git ../toolcall-vllm-0221
-#   setup: uv venv --python 3.12 .venv-legacy
-#   setup: VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -e ../toolcall-vllm-0221
--e file://$VLLM_CHECKOUT
+#   distribution 0.22.1+cpu (module __version__: 0.22.1), built with VLLM_TARGET_DEVICE=empty
+# The editable local checkout path is not stored; vLLM is pinned by commit below.
+# Drop-in install into a fresh Python 3.12 virtual environment:
+#   uv venv --python 3.12 .venv-legacy
+#   VLLM_TARGET_DEVICE=empty uv pip install --python .venv-legacy/bin/python -r runs/vllm-0.22.1/requirements.lock
+vllm @ git+https://github.com/vllm-project/vllm.git@0decac0d96c42b49572498019f0a0e3600f50398
 agent-detector==2.0.0
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5

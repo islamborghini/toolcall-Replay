@@ -9,6 +9,7 @@ the worker.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -20,6 +21,26 @@ from .trace import DeltaEvent, Trace
 
 PARSER_FAILURE_STAGE = "extract_tool_calls_streaming"
 TRANSIENT_EVENT_FIELDS = ("id", "type")
+FINISH_STATUSES = ("completed", "incomplete")
+MAX_TIMEOUT_SECONDS = 1_000_000.0
+
+
+def _reject_json_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _contains_non_finite(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def normalize_events(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -82,11 +103,14 @@ def _worker_error_detail(parsed: Any) -> str:
     return f": {error.get('type', 'Error')}: {error.get('message', '')}"
 
 
-def _validate_worker_result(parsed: dict[str, Any], proc_stderr: str) -> dict[str, Any]:
+def _validate_worker_result(
+    parsed: dict[str, Any], proc_stderr: str, *, returncode: int | None = None
+) -> dict[str, Any]:
     if not isinstance(parsed.get("events"), list):
         raise WorkerError(
             "ADAPTER_PROTOCOL_ERROR",
             "worker result is missing an 'events' list",
+            returncode=returncode,
             stderr=proc_stderr,
             result=parsed,
         )
@@ -98,10 +122,13 @@ def _validate_worker_result(parsed: dict[str, Any], proc_stderr: str) -> dict[st
             if stage == PARSER_FAILURE_STAGE
             else "ADAPTER_ERROR"
         )
-        detail = f"{error.get('type', 'Error')}: {error.get('message', 'unknown error')}"
+        detail = (
+            f"{error.get('type', 'Error')}: {error.get('message', 'unknown error')}"
+        )
         raise WorkerError(
             code,
             f"worker failed at {stage}: {detail}",
+            returncode=returncode,
             stderr=proc_stderr,
             result=parsed,
         )
@@ -116,10 +143,31 @@ def _validate_worker_result(parsed: dict[str, Any], proc_stderr: str) -> dict[st
             raise WorkerError(
                 "ADAPTER_PROTOCOL_ERROR",
                 f"worker event {position} is invalid: {location}: {first.get('msg')}",
+                returncode=returncode,
                 stderr=proc_stderr,
                 result=parsed,
             ) from None
         validated_events.append(validated.model_dump(exclude_none=True))
+
+    if "content_events" in parsed and not isinstance(parsed["content_events"], list):
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result 'content_events' must be a list",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
+
+    finish_status = parsed.get("finish_status")
+    if not isinstance(finish_status, str) or finish_status not in FINISH_STATUSES:
+        raise WorkerError(
+            "ADAPTER_PROTOCOL_ERROR",
+            "worker result is missing a valid finish_status "
+            f"(expected one of {list(FINISH_STATUSES)}, got {finish_status!r})",
+            returncode=returncode,
+            stderr=proc_stderr,
+            result=parsed,
+        )
 
     result = dict(parsed)
     result["events"] = validated_events
@@ -142,6 +190,19 @@ def run_worker(
     ``ADAPTER_ERROR`` (setup/adapter failure).
     """
 
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+        or timeout > MAX_TIMEOUT_SECONDS
+    ):
+        raise WorkerError(
+            "INVALID_ARGUMENT",
+            "timeout must be a positive finite number of seconds up to "
+            f"{MAX_TIMEOUT_SECONDS:g}, got {timeout!r}",
+        )
+
     python_path = Path(python)
     adapter_path = Path(adapter)
     if not python_path.exists():
@@ -157,8 +218,10 @@ def run_worker(
     try:
         proc = subprocess.run(
             [str(python_path), str(adapter_path)],
-            input=json.dumps(payload, ensure_ascii=False),
+            input=json.dumps(payload, ensure_ascii=True),
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -174,11 +237,17 @@ def run_worker(
             "ADAPTER_UNAVAILABLE",
             f"could not start worker {python_path}: {exc}",
         ) from None
+    except (ValueError, OverflowError, UnicodeError) as exc:
+        raise WorkerError(
+            "ADAPTER_ERROR",
+            f"could not run worker: {type(exc).__name__}: {exc}",
+        ) from None
 
     parsed: Any = None
     if proc.stdout.strip():
+        candidate: Any = None
         try:
-            parsed = json.loads(proc.stdout)
+            candidate = json.loads(proc.stdout, parse_constant=_reject_json_constant)
         except json.JSONDecodeError as exc:
             if proc.returncode == 0:
                 raise WorkerError(
@@ -187,6 +256,25 @@ def run_worker(
                     returncode=proc.returncode,
                     stderr=_tail(proc.stderr),
                 ) from None
+        except (ValueError, RecursionError) as exc:
+            if proc.returncode == 0:
+                raise WorkerError(
+                    "ADAPTER_PROTOCOL_ERROR",
+                    f"worker did not emit valid JSON on stdout: {exc}",
+                    returncode=proc.returncode,
+                    stderr=_tail(proc.stderr),
+                ) from None
+        if candidate is not None:
+            if _contains_non_finite(candidate):
+                if proc.returncode == 0:
+                    raise WorkerError(
+                        "ADAPTER_PROTOCOL_ERROR",
+                        "worker result contains non-finite numbers",
+                        returncode=proc.returncode,
+                        stderr=_tail(proc.stderr),
+                    )
+            else:
+                parsed = candidate
 
     if proc.returncode != 0:
         raise WorkerError(
@@ -203,4 +291,6 @@ def run_worker(
             returncode=proc.returncode,
             stderr=_tail(proc.stderr),
         )
-    return _validate_worker_result(parsed, _tail(proc.stderr))
+    return _validate_worker_result(
+        parsed, _tail(proc.stderr), returncode=proc.returncode
+    )

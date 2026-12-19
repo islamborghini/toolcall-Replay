@@ -22,6 +22,7 @@ FAIL = "fail"
 SKIPPED = "skipped"
 INCOMPLETE = "incomplete"
 INVALID = "invalid"
+ERROR = "error"
 
 RESULT_SCHEMA_VERSION = 1
 TOOL_NAME = "toolcall-replay"
@@ -84,12 +85,16 @@ def _reject_json_constant(name: str) -> Any:
 
 
 def _contains_non_finite(value: Any) -> bool:
-    if isinstance(value, float):
-        return not math.isfinite(value)
-    if isinstance(value, dict):
-        return any(_contains_non_finite(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_contains_non_finite(item) for item in value)
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
     return False
 
 
@@ -311,14 +316,14 @@ def _finding(
     }
 
 
-def _trace_meta(trace: Trace, path: str | None) -> dict[str, Any]:
+def trace_meta(trace: Trace, path: str | None, *, complete: bool) -> dict[str, Any]:
     return {
         "path": path,
         "kind": trace.kind,
         "source": trace.source,
         "engine": trace.engine.model_dump(mode="json", exclude_none=True),
         "steps": len(trace.chunks),
-        "complete": trace.is_complete,
+        "complete": complete,
     }
 
 
@@ -342,12 +347,13 @@ def _result(
     calls: list[dict[str, Any]],
     findings: list[dict[str, Any]],
     error: dict[str, Any] | None,
+    complete: bool,
 ) -> dict[str, Any]:
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "tool": TOOL_NAME,
         "command": command,
-        "trace": _trace_meta(trace, path),
+        "trace": trace_meta(trace, path, complete=complete),
         "evidence": evidence,
         "status": status,
         "exit_code": exit_code,
@@ -407,6 +413,7 @@ def _missing_evidence_result(
             "code": "MISSING_OBSERVED_FRAGMENTS",
             "message": _NO_EVIDENCE_DETAIL,
         },
+        complete=trace.is_complete,
     )
 
 
@@ -417,8 +424,12 @@ def _incomplete_result(
     path: str | None,
     command: str,
     evidence: str,
+    reason: str,
+    reason_code: str,
+    replay: bool,
+    finish_status: str | None,
 ) -> dict[str, Any]:
-    reason = "incomplete capture: the final chunk is not marked finished"
+    call_reason = "incomplete capture"
     expected_by_index = (
         {event.index: event for event in trace.expected}
         if trace.expected is not None
@@ -440,22 +451,28 @@ def _incomplete_result(
             "status": SKIPPED,
             "tool": tool_name,
             "errors": [],
-            "reason": reason,
+            "reason": call_reason,
         }
         shell["expected_values"] = {
             "status": SKIPPED,
             "diffs": [],
-            "reason": reason,
+            "reason": call_reason,
         }
         calls_out.append(shell)
     checks = {
         "completion": _check(FAIL, f"{len(trace.chunks)} steps; {reason}"),
-        "tool_count": _check(SKIPPED, reason),
-        "names": _check(SKIPPED, reason),
-        "json": _check(SKIPPED, reason),
-        "schema": _check(SKIPPED, reason),
-        "expected_values": _check(SKIPPED, reason),
+        "tool_count": _check(SKIPPED, call_reason),
+        "names": _check(SKIPPED, call_reason),
+        "json": _check(SKIPPED, call_reason),
+        "schema": _check(SKIPPED, call_reason),
+        "expected_values": _check(SKIPPED, call_reason),
     }
+    details: dict[str, Any] = {
+        "reason": reason_code,
+        "steps": len(trace.chunks),
+    }
+    if replay:
+        details["finish_status"] = finish_status
     return _result(
         trace,
         path=path,
@@ -468,12 +485,10 @@ def _incomplete_result(
         findings=[],
         error={
             "code": "INCOMPLETE_TRACE",
-            "message": (
-                "capture is incomplete: the final chunk is not marked finished "
-                "(missing finish event)"
-            ),
-            "details": {"steps": len(trace.chunks)},
+            "message": f"capture is incomplete: {reason}",
+            "details": details,
         },
+        complete=False,
     )
 
 
@@ -485,13 +500,16 @@ def inspect_trace(
     evidence: str | None = None,
     path: str | None = None,
     command: str = "inspect",
+    finish_status: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate fragments from a trace, a list of calls, or replayed events.
 
     With no ``calls``/``events``, the recorded ``observed`` fragments are read
-    from disk and labeled ``recorded`` (or ``synthetic`` for synthetic traces).
-    Passing ``events`` or ``calls`` labels the result ``replayed`` unless the
-    caller states otherwise.
+    from disk and labeled ``recorded`` (or ``synthetic`` for synthetic traces);
+    completion comes from the trace's finish event and ``finish_status`` is
+    ignored. When replayed ``events`` or ``calls`` are supplied, the result is
+    labeled ``replayed`` and completion requires both a finished trace and a
+    replay ``finish_status`` of ``"completed"``.
     """
 
     from_observed = calls is None and events is None
@@ -502,14 +520,44 @@ def inspect_trace(
             )
         calls = assemble(trace.observed)
         evidence_label = evidence or evidence_for_trace(trace)
+        complete = trace.is_complete
+        reason_code = "missing_finish_event"
+        reason = "the final chunk is not marked finished (missing finish event)"
     else:
         if calls is None:
-            calls = assemble(events or [])
+            calls = assemble(events if events is not None else [])
         evidence_label = evidence or "replayed"
+        if not trace.is_complete:
+            complete = False
+            reason_code = "missing_finish_event"
+            reason = "the final chunk is not marked finished (missing finish event)"
+        elif finish_status is None:
+            complete = False
+            reason_code = "finish_status_missing"
+            reason = "the replay did not report a finish_status"
+        elif finish_status != "completed":
+            complete = False
+            reason_code = "finish_status_not_completed"
+            reason = (
+                f"the replay reported finish_status {finish_status!r}, "
+                "not 'completed'"
+            )
+        else:
+            complete = True
+            reason_code = ""
+            reason = ""
 
-    if not trace.is_complete:
+    if not complete:
         return _incomplete_result(
-            trace, calls, path=path, command=command, evidence=evidence_label
+            trace,
+            calls,
+            path=path,
+            command=command,
+            evidence=evidence_label,
+            reason=reason,
+            reason_code=reason_code,
+            replay=not from_observed,
+            finish_status=finish_status,
         )
 
     findings: list[dict[str, Any]] = []
@@ -521,10 +569,10 @@ def inspect_trace(
     calls_by_index = {call.index: call for call in calls}
 
     checks: dict[str, dict[str, str]] = {}
-    checks["completion"] = _check(
-        PASS,
-        f"{len(trace.chunks)} steps; final chunk is marked finished",
-    )
+    completion_detail = f"{len(trace.chunks)} steps; final chunk is marked finished"
+    if not from_observed:
+        completion_detail += "; replay finish_status='completed'"
+    checks["completion"] = _check(PASS, completion_detail)
 
     if trace.expected is None:
         checks["tool_count"] = _check(
@@ -870,6 +918,7 @@ def inspect_trace(
         calls=calls_out,
         findings=findings,
         error=None,
+        complete=True,
     )
 
 

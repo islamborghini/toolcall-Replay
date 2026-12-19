@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,12 +71,42 @@ def _distribution_version() -> str | None:
         return None
 
 
+def _direct_url_vcs() -> tuple[str | None, str | None]:
+    """Read PEP 610 direct_url.json for non-editable VCS installs (e.g. from the lock)."""
+
+    try:
+        from importlib.metadata import distribution
+
+        raw = distribution("vllm").read_text("direct_url.json")
+        data = json.loads(raw) if raw else None
+    except Exception:
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    url = data.get("url") if isinstance(data.get("url"), str) else None
+    commit: str | None = None
+    vcs_info = data.get("vcs_info")
+    if isinstance(vcs_info, dict) and isinstance(vcs_info.get("commit_id"), str):
+        commit = vcs_info["commit_id"]
+    if url and url.startswith("git+"):
+        url = url[len("git+") :]
+    if url and commit is None and "@" in url:
+        base, _, revision = url.rpartition("@")
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            url, commit = base, revision
+    remote = url if url and url.endswith(".git") else None
+    return commit, remote
+
+
 def _fingerprint(parser_cls: type, vllm_module: Any) -> dict[str, Any]:
     package_file = Path(vllm_module.__file__).resolve()
     repo_root = package_file.parent.parent
-    commit = _git(repo_root, "rev-parse", "HEAD")
+    git_commit = _git(repo_root, "rev-parse", "HEAD")
     tracked_changes = _git(repo_root, "status", "--porcelain", "--untracked-files=no")
-    remote = _git(repo_root, "config", "--get", "remote.origin.url")
+    git_remote = _git(repo_root, "config", "--get", "remote.origin.url")
+    direct_commit, direct_remote = _direct_url_vcs()
+    commit = git_commit or direct_commit
+    remote = git_remote or direct_remote
     module_version = getattr(vllm_module, "__version__", None)
     distribution_version = _distribution_version()
     return {

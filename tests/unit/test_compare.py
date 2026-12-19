@@ -527,9 +527,16 @@ def test_empty_expected_list_accepts_trace_with_no_calls() -> None:
 def test_replayed_and_synthetic_evidence_labels() -> None:
     trace = load_trace(READ_PDF)
 
-    replayed = inspect_trace(trace, events=trace.observed, evidence="replayed")
+    replayed = inspect_trace(
+        trace,
+        events=trace.observed,
+        evidence="replayed",
+        finish_status="completed",
+    )
     assert replayed["evidence"] == "replayed"
     assert replayed["status"] == "fail"
+    assert replayed["checks"]["completion"]["status"] == "pass"
+    assert "finish_status='completed'" in replayed["checks"]["completion"]["detail"]
 
     synthetic = inspect_trace(load_trace(READ_PDF_PASSING))
     assert synthetic["evidence"] == "synthetic"

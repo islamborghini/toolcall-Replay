@@ -8,6 +8,7 @@ are preserved exactly; token IDs are integers.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -169,6 +170,27 @@ def _reject_json_constant(name: str) -> Any:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _finite_json_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number is out of range for JSON: {text}")
+    return value
+
+
+def _contains_non_finite(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
 def _validation_error_message(exc: ValidationError) -> tuple[str, dict[str, Any]]:
     errors: list[dict[str, str]] = []
     for err in exc.errors():
@@ -222,6 +244,12 @@ def trace_from_dict(data: Any) -> Trace:
             f"schema_version {SCHEMA_VERSION}",
             {"supported": [SCHEMA_VERSION], "got": version},
         )
+    if _contains_non_finite(data):
+        raise TraceError(
+            "INVALID_TRACE",
+            "trace contains a non-finite number",
+            {"field": "<root>"},
+        )
     try:
         return Trace.model_validate(data)
     except ValidationError as exc:
@@ -255,7 +283,11 @@ def load_trace(path: str | Path) -> Trace:
         ) from None
 
     try:
-        data = json.loads(raw, parse_constant=_reject_json_constant)
+        data = json.loads(
+            raw,
+            parse_constant=_reject_json_constant,
+            parse_float=_finite_json_float,
+        )
     except json.JSONDecodeError as exc:
         raise TraceError(
             "INVALID_TRACE_JSON",
