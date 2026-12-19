@@ -1,0 +1,490 @@
+{
+  "schema_version": 1,
+  "source": "captured via concurrent_isolation_probe (trace req-read-note)",
+  "kind": "recorded",
+  "engine": {
+    "name": "vllm",
+    "reported_version": "0.1.dev653+ga8f6a7ada",
+    "parser": "qwen3_coder"
+  },
+  "tokenizer": {
+    "kind": "stub",
+    "vocab": {
+      "<tool_call>": 248058,
+      "</tool_call>": 248059
+    }
+  },
+  "request": {
+    "model": "synthetic-model",
+    "messages": [],
+    "tool_choice": "auto",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_note",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "note_id": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "note_id"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "chunks": [
+    {
+      "text": "\n\n<tool_call>",
+      "ids": [
+        271,
+        248058
+      ]
+    },
+    {
+      "text": "\n<function=read_note>\n<",
+      "ids": [
+        198,
+        27,
+        1628,
+        86779,
+        38623,
+        29,
+        198,
+        27
+      ]
+    },
+    {
+      "text": "parameter=note_id>\n7\n</",
+      "ids": [
+        15704,
+        28,
+        2799,
+        29,
+        198,
+        16,
+        198,
+        510
+      ]
+    },
+    {
+      "text": "parameter>\n</function>\n</tool_call>",
+      "ids": [
+        15704,
+        29,
+        198,
+        510,
+        1628,
+        29,
+        198,
+        248059
+      ]
+    },
+    {
+      "text": "",
+      "ids": [
+        248046
+      ],
+      "finished": true
+    }
+  ],
+  "observed": [
+    {
+      "step": 2,
+      "index": 0,
+      "id": "chatcmpl-tool-9940c9715c8e1096",
+      "name": "read_note"
+    },
+    {
+      "step": 3,
+      "index": 0,
+      "arguments": "{\"note_id\": "
+    },
+    {
+      "step": 4,
+      "index": 0,
+      "arguments": "7}"
+    }
+  ],
+  "expected": [
+    {
+      "index": 0,
+      "name": "read_note",
+      "arguments": {
+        "note_id": 7
+      }
+    }
+  ],
+  "capture": {
+    "schema_version": 1,
+    "mode": "concurrent_isolation_probe",
+    "trace_id": "req-read-note",
+    "choice_index": 0,
+    "completion_status": "completed",
+    "finish_reason": "tool_calls",
+    "overflow": false,
+    "model": "synthetic-model",
+    "tokenizer": {
+      "kind": "stub",
+      "revision": "stub-v1",
+      "vocab": {
+        "<tool_call>": 248058,
+        "</tool_call>": 248059
+      },
+      "vocab_size": 2
+    },
+    "parser_settings": {
+      "tool_parser": "qwen3_coder",
+      "enable_auto_tools": true,
+      "thinking": false,
+      "engine_interface": "Parser.parse_delta"
+    },
+    "tool_schemas": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_note",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "note_id": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "note_id"
+            ]
+          }
+        }
+      }
+    ],
+    "prompt_state": {
+      "prompt_token_ids": [],
+      "available": true,
+      "limitation": "synthetic harness passes prompt_token_ids=[]; prompt template tokens are not captured"
+    },
+    "events": [
+      {
+        "ordinal": 1,
+        "delta_text": "\n\n<tool_call>",
+        "delta_token_ids": [
+          271,
+          248058
+        ],
+        "finish_reason": null,
+        "prompt_token_ids": [],
+        "parse_delta_input": {
+          "delta_text": "\n\n<tool_call>",
+          "delta_token_ids": [
+            271,
+            248058
+          ],
+          "prompt_token_ids": [],
+          "finished": false
+        },
+        "parse_delta_output": null,
+        "step_output": {
+          "delta": null,
+          "finish_reason": null
+        }
+      },
+      {
+        "ordinal": 2,
+        "delta_text": "\n<function=read_note>\n<",
+        "delta_token_ids": [
+          198,
+          27,
+          1628,
+          86779,
+          38623,
+          29,
+          198,
+          27
+        ],
+        "finish_reason": null,
+        "prompt_token_ids": [],
+        "parse_delta_input": {
+          "delta_text": "\n<function=read_note>\n<",
+          "delta_token_ids": [
+            198,
+            27,
+            1628,
+            86779,
+            38623,
+            29,
+            198,
+            27
+          ],
+          "prompt_token_ids": [],
+          "finished": false
+        },
+        "parse_delta_output": {
+          "role": null,
+          "content": null,
+          "reasoning": null,
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": "chatcmpl-tool-9940c9715c8e1096",
+              "type": "function",
+              "function": {
+                "name": "read_note",
+                "arguments": null
+              }
+            }
+          ]
+        },
+        "step_output": {
+          "delta": {
+            "role": null,
+            "content": null,
+            "reasoning": null,
+            "tool_calls": [
+              {
+                "index": 0,
+                "id": "chatcmpl-tool-9940c9715c8e1096",
+                "type": "function",
+                "function": {
+                  "name": "read_note",
+                  "arguments": null
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      },
+      {
+        "ordinal": 3,
+        "delta_text": "parameter=note_id>\n7\n</",
+        "delta_token_ids": [
+          15704,
+          28,
+          2799,
+          29,
+          198,
+          16,
+          198,
+          510
+        ],
+        "finish_reason": null,
+        "prompt_token_ids": [],
+        "parse_delta_input": {
+          "delta_text": "parameter=note_id>\n7\n</",
+          "delta_token_ids": [
+            15704,
+            28,
+            2799,
+            29,
+            198,
+            16,
+            198,
+            510
+          ],
+          "prompt_token_ids": [],
+          "finished": false
+        },
+        "parse_delta_output": {
+          "role": null,
+          "content": null,
+          "reasoning": null,
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": null,
+              "type": null,
+              "function": {
+                "name": null,
+                "arguments": "{\"note_id\": "
+              }
+            }
+          ]
+        },
+        "step_output": {
+          "delta": {
+            "role": null,
+            "content": null,
+            "reasoning": null,
+            "tool_calls": [
+              {
+                "index": 0,
+                "id": null,
+                "type": null,
+                "function": {
+                  "name": null,
+                  "arguments": "{\"note_id\": "
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      },
+      {
+        "ordinal": 4,
+        "delta_text": "parameter>\n</function>\n</tool_call>",
+        "delta_token_ids": [
+          15704,
+          29,
+          198,
+          510,
+          1628,
+          29,
+          198,
+          248059
+        ],
+        "finish_reason": null,
+        "prompt_token_ids": [],
+        "parse_delta_input": {
+          "delta_text": "parameter>\n</function>\n</tool_call>",
+          "delta_token_ids": [
+            15704,
+            29,
+            198,
+            510,
+            1628,
+            29,
+            198,
+            248059
+          ],
+          "prompt_token_ids": [],
+          "finished": false
+        },
+        "parse_delta_output": {
+          "role": null,
+          "content": null,
+          "reasoning": null,
+          "tool_calls": [
+            {
+              "index": 0,
+              "id": null,
+              "type": null,
+              "function": {
+                "name": null,
+                "arguments": "7}"
+              }
+            }
+          ]
+        },
+        "step_output": {
+          "delta": {
+            "role": null,
+            "content": null,
+            "reasoning": null,
+            "tool_calls": [
+              {
+                "index": 0,
+                "id": null,
+                "type": null,
+                "function": {
+                  "name": null,
+                  "arguments": "7}"
+                }
+              }
+            ]
+          },
+          "finish_reason": null
+        }
+      },
+      {
+        "ordinal": 5,
+        "delta_text": "",
+        "delta_token_ids": [
+          248046
+        ],
+        "finish_reason": "tool_calls",
+        "prompt_token_ids": [],
+        "parse_delta_input": {
+          "delta_text": "",
+          "delta_token_ids": [
+            248046
+          ],
+          "prompt_token_ids": [],
+          "finished": true
+        },
+        "parse_delta_output": null,
+        "step_output": {
+          "delta": null,
+          "finish_reason": "tool_calls"
+        }
+      }
+    ],
+    "final": {
+      "parser_calls": [
+        {
+          "index": 0,
+          "name": "read_note",
+          "arguments": "{\"note_id\": 7}",
+          "json_valid": true,
+          "value": {
+            "note_id": 7
+          },
+          "error": null
+        }
+      ],
+      "client_calls": [
+        {
+          "index": 0,
+          "name": "read_note",
+          "arguments": "{\"note_id\": 7}",
+          "json_valid": true,
+          "value": {
+            "note_id": 7
+          },
+          "error": null
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    "filtering": {
+      "parser_call_count": 1,
+      "client_call_count": 1,
+      "policy_filtered": false
+    },
+    "vllm": {
+      "vllm_version": "0.1.dev653+ga8f6a7ada",
+      "vllm_distribution_version": "0.1.dev653+ga8f6a7ada.cpu",
+      "vllm_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+      "pin_ok": true,
+      "pinned_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+      "pinned_files": {
+        "entrypoints/openai/chat_completion/stream_processor.py": {
+          "expected": "10d6abfb6a00161be610f78fb994aea1fe9e7654efce3a1ed6a31e148d2d8fb1",
+          "actual": "10d6abfb6a00161be610f78fb994aea1fe9e7654efce3a1ed6a31e148d2d8fb1",
+          "ok": true
+        },
+        "parser/abstract_parser.py": {
+          "expected": "b7a7a6621ad525cdb8c374a8b0464d37e8270b89dd0440c0a79d50f03f8c4e63",
+          "actual": "b7a7a6621ad525cdb8c374a8b0464d37e8270b89dd0440c0a79d50f03f8c4e63",
+          "ok": true
+        },
+        "parser/parser_manager.py": {
+          "expected": "e34a69cf7d9adfa282f21c85dd34b3028f4bc7d249a436ac49396f9babca3e66",
+          "actual": "e34a69cf7d9adfa282f21c85dd34b3028f4bc7d249a436ac49396f9babca3e66",
+          "ok": true
+        }
+      }
+    },
+    "hook": {
+      "name": "toolcall-replay-capture",
+      "version": 1,
+      "pinned_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+      "ordinal_base": 1
+    },
+    "buffer": {
+      "max_events": 512,
+      "max_chars": 2000000,
+      "captured_events": 5,
+      "captured_text_chars": 310
+    },
+    "limitations": [
+      "synthetic harness passes prompt_token_ids=[]; prompt template tokens are not captured"
+    ],
+    "last_error": null
+  }
+}

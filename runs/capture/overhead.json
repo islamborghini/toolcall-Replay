@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case": "read_pdf",
+  "iterations": 50,
+  "warmups": 2,
+  "chunks_per_run": 5,
+  "with_capture": {
+    "total_seconds": 0.066546,
+    "per_run_ms": 1.3309,
+    "per_chunk_ms": 0.2662
+  },
+  "without_capture": {
+    "total_seconds": 0.019593,
+    "per_run_ms": 0.3919,
+    "per_chunk_ms": 0.0784
+  },
+  "overhead_ms_per_run": 0.9391,
+  "overhead_percent": 239.64,
+  "captured_files": 50,
+  "captured_bytes": 555730,
+  "captured_bytes_per_run": 11114.6,
+  "scope": "single-process CPU-only synthetic harness on the pinned current checkout; excludes model inference, tokenization and network",
+  "recommendation": "Keep capture opt-in for local debugging: measured overhead is 239.64% (0.939 ms/run) on this synthetic workload. Re-measure on the target serving workload before enabling it in any shared environment.",
+  "vllm": {
+    "vllm_version": "0.1.dev653+ga8f6a7ada",
+    "vllm_distribution_version": "0.1.dev653+ga8f6a7ada.cpu",
+    "vllm_commit": "a8f6a7ada58c7e1a999d4b01c9dfe496b40ae708",
+    "pin_ok": true
+  }
+}

@@ -118,6 +118,7 @@ class Trace(_StrictModel):
     chunks: list[Chunk]
     observed: list[DeltaEvent] | None = None
     expected: list[ExpectedCall] | None = None
+    capture: dict[str, Any] | None = None
 
     @property
     def is_complete(self) -> bool:
